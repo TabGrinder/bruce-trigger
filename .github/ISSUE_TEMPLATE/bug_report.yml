@@ -11,7 +11,7 @@ body:
     attributes:
       label: App version and source
       description: Include the APK SHA-256 if available; identify custom builds.
-      placeholder: "1.0.1, local test APK"
+      placeholder: "1.0.4 Companion Edition, debug build"
     validations:
       required: true
   - type: input
@@ -23,15 +23,8 @@ body:
   - type: input
     id: device
     attributes:
-      label: Exact LILYGO model and Bruce version
-      placeholder: "T-Embed CC1101 Plus, Bruce 1.17"
-    validations:
-      required: true
-  - type: input
-    id: theme
-    attributes:
-      label: Active theme
-      description: Specify default or the custom theme name.
+      label: Exact device model and Bruce firmware
+      placeholder: "Cardputer ADV or T-Embed CC1101 Plus; exact Bruce version/hash"
     validations:
       required: true
   - type: input
@@ -65,4 +58,4 @@ body:
     id: evidence
     attributes:
       label: Screenshots or diagnostic report
-      description: Optional. Review and redact private details before attaching or pasting content.
+      description: Optional. Include the report from the affected session. Review and redact private details before attaching or pasting content.

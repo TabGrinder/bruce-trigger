@@ -30,17 +30,5 @@ public final class FrameValidator {
     return true;
   }
 
-  /** Stock1.16.1 sends each log record in one notification, without transport chunking. */
-  public static boolean exceedsNotificationPayload(byte[] bytes, int mtu) {
-    int capacity = mtu - 3;
-    return capacity >= 20
-        && bytes != null
-        && bytes.length == capacity
-        && bytes.length >= 3
-        && (bytes[0] & 255) == 170
-        && validHeader(bytes[1] & 255, bytes[2] & 255)
-        && (bytes[1] & 255) > capacity;
-  }
-
   private FrameValidator() {}
 }

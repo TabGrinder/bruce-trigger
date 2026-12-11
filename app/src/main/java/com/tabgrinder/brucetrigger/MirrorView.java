@@ -4,245 +4,206 @@ import android.content.Context;
 import android.graphics.*;
 import android.view.View;
 
-/**
- * Bounded draw-call renderer. Fonts and animation timing are not exact in stock protocol.
- */
+/** Bounded draw-call renderer. Fonts and animation timing are not exact in stock protocol. */
 final class MirrorView extends View {
-  private final NativePowerDialog powerDialog=new NativePowerDialog();
+  private static final String RECEIVED_DESCRIPTION =
+      "Received Bruce screen. Approximate rendering; text fonts and images may differ.";
+  private static final String EMPTY_DESCRIPTION = "No received screen. Use CONNECT.";
+  private final NativePowerDialog powerDialog = new NativePowerDialog();
+  private final CatalogArtwork artwork;
   private Bitmap bitmap;
   private Canvas target;
-  private Bitmap gameBack;
-  private Canvas gameBackCanvas;
-  private final GameSprites gameSprites = new GameSprites();
-  private final WindowBudget gamePixels = new WindowBudget(8192,4194304,1000);
   private final Paint p = new Paint();
   private final Paint viewPaint = new Paint();
-  private final Paint gradientPaint=new Paint();
-  private final Canvas spriteCanvas=new Canvas();
-  private Bitmap spriteCanvasBitmap;
   private Bitmap glyphAtlas;
   private PorterDuffColorFilter glyphColorFilter;
   private int glyphFilterColor;
   private final Rect glyphSource = new Rect();
   private final RectF glyphTarget = new RectF();
   private final RectF displayBounds = new RectF();
+  private final RectF primitiveBounds = new RectF();
   private final Rect windowFrame = new Rect();
-  private final Path gameMonoPath = new Path();
-  private final Paint gameMonoPaint = new Paint();
-  private final int[] gamePixelRow = new int[40];
-  private long lastFrame;
-  private boolean partial, gameBatch, gameContent;
-  private long contentVersion, presentedVersion, presentedUpdates, lastPresentedAt;
-  private long gameFramesComposed, presentedGameFrame;
+  private final MirrorViewport viewport = new MirrorViewport();
+  private final LcdRaster.Sink lcdSink =
+      (left, top, right, bottom) -> target.drawRect(left, top, right, bottom, p);
+  private final NativeText.Sink textSink = this::drawGlyph;
+  // Menu metadata lives on a separate surface from native drawing evidence.
+  private RemoteMenu menu;
+  private Bitmap menuArtwork;
+  private boolean menuMode;
+  private String menuHint;
+  private String lastImageDetail = "None";
 
-  long presentedUpdates() { return presentedUpdates; }
-  long gameFramesComposed() { return gameFramesComposed; }
-  long presentedGameFrame() { return presentedGameFrame; }
-  long presentationAge(long now) { return lastPresentedAt == 0 ? -1 : Math.max(0, now-lastPresentedAt); }
-
-  boolean applyGameFrame(java.util.List<byte[]> frame) {
-    if (frame == null || frame.isEmpty() || frame.size() > 256) return false;
-    Bitmap front = bitmap;
-    Canvas frontCanvas = target;
-    long previousVersion = contentVersion, previousTime = lastFrame;
-    boolean complete = false;
-    gameBatch = true;
-    gameSprites.begin();
-    try {
-      if (front != null) {
-        if (gameBack == null || gameBack.getWidth() != front.getWidth()
-            || gameBack.getHeight() != front.getHeight()) {
-          if (gameBack != null) gameBack.recycle();
-          gameBack = Bitmap.createBitmap(front.getWidth(), front.getHeight(), Bitmap.Config.RGB_565);
-          gameBackCanvas = new Canvas(gameBack);
-        }
-        byte[] first=frame.get(0);
-        boolean replacesScreen=gameSprites.selected()==0 && first!=null
-            && FrameValidator.valid(first) && (first[2]&255)==0;
-        // A validated screen fill replaces every pixel. Partial draws still
-        // copy the prior complete frame and retain transactional rollback.
-        if(!replacesScreen)gameBackCanvas.drawBitmap(front, 0, 0, null);
-        bitmap = gameBack;
-        target = gameBackCanvas;
-      }
-      for (byte[] packet : frame) {
-        // Approved frames establish geometry once; deltas cannot resize the front buffer.
-        if (front != null && packet != null && packet.length > 2 && (packet[2] & 255) == 99) {
-          reject("Game geometry changed after initialization"); return false;
-        }
-        if (!applyGamePacket(packet)) return false;
-      }
-      gameBack = front;
-      gameBackCanvas = frontCanvas;
-      gameFramesComposed++;
-      gameContent = true;
-      complete = true;
-      postInvalidateOnAnimation();
-      return true;
-    } catch (OutOfMemoryError | RuntimeException e) {
-      reject("Game frame composition failed");
-      return false;
-    } finally {
-      if (!complete) {
-        if (bitmap != front) { gameBack = bitmap; gameBackCanvas = target; }
-        bitmap = front; target = frontCanvas;
-        contentVersion = previousVersion; lastFrame = previousTime;
-      }
-      gameSprites.finish(complete);
-      gameBatch = false;
-    }
+  void showMenu(RemoteMenu next, String manifest, String digest, String hint) {
+    menuMode = true;
+    menu = next;
+    menuHint = hint;
+    menuArtwork = next == null ? null : artwork.menuImage(next, manifest, digest);
+    setContentDescription(next == null ? hint : "Firmware menu: " + next.labels[next.active]);
+    invalidate();
   }
-  private boolean applyGamePacket(byte[] b) {
-    if (b==null || b.length<3) return false;
-    int op=b[2]&255;
-    if(op>=90 && op<=96) {
-      if(!GameDrawValidator.valid(b))return false;
-      long now=android.os.SystemClock.elapsedRealtime();
-      int cost=op==90?u(b,5)*u(b,7):op==92?gameSprites.area(u(b,3)):op==94?u(b,7):(op==95||op==96)?u(b,7)*u(b,9):1;
-      if(!gamePixels.allow(cost,now) || !draws.allow(op==95?Math.max(1,u(b,15)==0?u(b,7):u(b,9)):1,now)) {
-        reject("Game graphics exceeded the processing budget");return false;
-      }
-      if(op==90)gameSprites.create(u(b,3),u(b,5),u(b,7));
-      else if(op==91)gameSprites.select(u(b,3));
-      else if(op==92){gameSprites.push(target,u(b,3),s(b,5),s(b,7),u(b,9));contentVersion++;lastFrame=android.os.SystemClock.elapsedRealtime();}
-      else if(op==93)gameSprites.delete(u(b,3));
-      if(op!=95 && op!=94 && op!=96)return true;
+
+  String menuArtworkStatus() {
+    return menuArtwork == null ? "Menu labels" : "Catalog image";
+  }
+
+  private void drawMenu(Canvas canvas) {
+    Paint ink = viewPaint;
+    ink.reset();
+    ink.setAntiAlias(true);
+    ink.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+    int w = menu == null ? 240 : menu.width, h = menu == null ? 135 : menu.height;
+    if (!viewport.fit(
+        w,
+        h,
+        getWidth(),
+        getHeight(),
+        getPaddingLeft(),
+        getPaddingTop(),
+        getPaddingRight(),
+        getPaddingBottom(),
+        scalingMode)) return;
+    int save = canvas.save();
+    canvas.translate(viewport.left, viewport.top);
+    canvas.scale(
+        (viewport.right - viewport.left) / (float) w, (viewport.bottom - viewport.top) / (float) h);
+    canvas.clipRect(0, 0, w, h);
+    if (menuArtwork != null) {
+      // Bruce's landscape MenuItemInterface passes y=13 with image centering enabled.
+      ink.setColor(Color.WHITE);
+      ink.setFilterBitmap(viewport.filtered);
+      canvas.drawBitmap(
+          menuArtwork,
+          (w - menuArtwork.getWidth()) / 2,
+          13 + (h - menuArtwork.getHeight()) / 2,
+          ink);
     }
-    Bitmap screen=bitmap;Canvas screenCanvas=target;
-    Bitmap sprite=gameSprites.writable();
-    if(sprite!=null){bitmap=sprite;if(spriteCanvasBitmap!=sprite){spriteCanvas.setBitmap(sprite);spriteCanvasBitmap=sprite;}target=spriteCanvas;}
-    try {
-      if(op==96) {
-        int x=s(b,3),y=s(b,5),w=u(b,7),h=u(b,9),stride=(w+7)/8;
-        int fg=color(u(b,11)),bg=color(u(b,13));boolean opaque=u(b,15)==1;
-        int left=Math.max(0,-x),right=Math.min(w,bitmap.getWidth()-x);
-        int top=Math.max(0,-y),bottom=Math.min(h,bitmap.getHeight()-y);
-        // Draw only covered bits. Reading/re-writing an entire RGB565 row for
-        // transparent masks can quantize untouched colors repeatedly on Android.
-        // One bounded reusable path avoids per-pixel calls and preserves the
-        // existing background exactly, including overlapping colored masks.
-        gameMonoPaint.reset();gameMonoPaint.setAntiAlias(false);
-        gameMonoPaint.setDither(false);gameMonoPaint.setStyle(Paint.Style.FILL);
-        if(right>left && bottom>top) {
-          if(opaque){gameMonoPaint.setColor(bg);target.drawRect(x+left,y+top,x+right,y+bottom,gameMonoPaint);}
-          gameMonoPath.rewind();
-          for(int row=top;row<bottom;row++) {
-            int col=left;
-            while(col<right) {
-              while(col<right&&(b[17+row*stride+col/8]&(1<<(col%8)))==0)col++;
-              int begin=col;
-              while(col<right&&(b[17+row*stride+col/8]&(1<<(col%8)))!=0)col++;
-              if(col>begin)gameMonoPath.addRect(x+begin,y+row,x+col,y+row+1,Path.Direction.CW);
-            }
+    // Lay out the labels independently of panel font metrics.
+    canvas.scale(w / 240f, h / 135f);
+    ink.setTextSize(11);
+    ink.setColor(0xffc1d2d4);
+    if (menu == null) canvas.drawText(menuHint, 8, 70, ink);
+    else {
+      String title =
+          menu.root()
+              ? menu.labels[menu.active]
+              : menu.title.isEmpty() ? "Firmware menu" : menu.title;
+      canvas.drawText(
+          android.text.TextUtils.ellipsize(
+                  title,
+                  new android.text.TextPaint(ink),
+                  174,
+                  android.text.TextUtils.TruncateAt.END)
+              .toString(),
+          8,
+          14,
+          ink);
+      ink.setTextAlign(Paint.Align.RIGHT);
+      canvas.drawText((menu.active + 1) + " / " + menu.labels.length, 232, 14, ink);
+      ink.setTextAlign(Paint.Align.LEFT);
+      if (menuArtwork == null) {
+        int start = Math.max(0, Math.min(menu.active - 2, menu.labels.length - 5));
+        for (int i = start; i < Math.min(start + 5, menu.labels.length); i++) {
+          int y = 22 + (i - start) * 22;
+          if (i == menu.active) {
+            ink.setColor(0xff174b53);
+            canvas.drawRect(3, y, 237, y + 20, ink);
           }
-          gameMonoPaint.setColor(fg);target.drawPath(gameMonoPath,gameMonoPaint);
+          ink.setColor(i == menu.active ? Color.WHITE : 0xffb6c5c8);
+          canvas.drawText(menu.labels[i], 8, y + 15, ink);
         }
-        contentVersion++;lastFrame=android.os.SystemClock.elapsedRealtime();return true;
       }
-      if(op==94) {
-        int x=s(b,3),y=s(b,5),n=u(b,7),start=Math.max(0,-x),end=Math.min(n,bitmap.getWidth()-x);
-        if(y>=0 && y<bitmap.getHeight() && end>start) {
-          for(int i=start;i<end;i++)gamePixelRow[i-start]=color(u(b,9+2*i));
-          bitmap.setPixels(gamePixelRow,0,end-start,x+start,y,end-start,1);
-        }
-        contentVersion++;lastFrame=android.os.SystemClock.elapsedRealtime();return true;
-      }
-      if(op==95) {
-        int x=s(b,3),y=s(b,5),w=u(b,7),h=u(b,9),steps=u(b,15)==0?w:h;
-        Paint gradient=gradientPaint;gradient.setStyle(Paint.Style.FILL);
-        int c1=u(b,11),c2=u(b,13);
-        for(int i=0;i<steps;i++) {
-          float f=steps<2?0:i/(float)(steps-1);
-          int rr=Math.round((c1>>11&31)*(1-f)+(c2>>11&31)*f),gg=Math.round((c1>>5&63)*(1-f)+(c2>>5&63)*f),bb=Math.round((c1&31)*(1-f)+(c2&31)*f);
-          gradient.setColor(color((rr<<11)|(gg<<5)|bb));
-          if(u(b,15)==0)target.drawRect(x+i,y,x+i+1,y+h,gradient);else target.drawRect(x,y+i,x+w,y+i+1,gradient);
-        }
-        contentVersion++;lastFrame=android.os.SystemClock.elapsedRealtime();return true;
-      }
-      return apply(b);
-    } finally {if(sprite!=null){bitmap=screen;target=screenCanvas;}}
+    }
+    canvas.restoreToCount(save);
   }
+
+  private long lastFrame;
+  private boolean partial;
+  private long contentVersion, presentedVersion, presentedUpdates, lastPresentedAt;
+  private int scalingMode = MirrorSampling.AUTO;
+  private boolean expanded;
+
+  void setScalingMode(int mode) {
+    int next = MirrorSampling.validMode(mode);
+    if (scalingMode == next) return;
+    scalingMode = next;
+    updateSamplingLayer();
+    invalidate();
+  }
+
+  int scalingMode() {
+    return scalingMode;
+  }
+
+  void setExpanded(boolean value) {
+    if (expanded == value) return;
+    expanded = value;
+    requestLayout();
+    invalidate();
+  }
+
+  int sourceWidth() {
+    return bitmap == null ? 0 : bitmap.getWidth();
+  }
+
+  int sourceHeight() {
+    return bitmap == null ? 0 : bitmap.getHeight();
+  }
+
+  private void updateSamplingLayer() {
+    // Android 8.0 hardware Canvas forces bilinear sampling even when the
+    // filter flag is clear. Limit the software fallback to that API and to
+    // modes that promise an unfiltered integer grid.
+    if (android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.O)
+      setLayerType(
+          scalingMode == MirrorSampling.SMOOTH ? LAYER_TYPE_NONE : LAYER_TYPE_SOFTWARE, null);
+  }
+
+  long presentedUpdates() {
+    return presentedUpdates;
+  }
+
+  long presentationAge(long now) {
+    return lastPresentedAt == 0 ? -1 : Math.max(0, now - lastPresentedAt);
+  }
+
   private int rejected;
   private long totalRejected, imagePackets;
   private String lastRejection = "None";
   private final WindowBudget draws = new WindowBudget(8192, 8192, 1000);
-  private final ThemeImages images = new ThemeImages();
-  private long renderedImages, gifPreviews;
-  private String menuRenderKey;
-  private boolean menuRenderAsset;
-  void loadImages(java.util.Map<String,byte[]> source) { menuRenderKey=null;images.load(source); }
-  void mergeImages(java.util.Map<String,byte[]> source) { menuRenderKey=null;images.merge(source); }
-  String missingImageKey(byte[] record) { return images.missingKey(record); }
-  boolean showMenu(RemoteMenu menu,java.util.Map<String,String> mapping,int foreground,int background) {
-    String signature=menu.identity()+"\n"+menu.active+":"+menu.width+":"+menu.height+":"+foreground+":"+background+":"+menu.imageKey(mapping);
-    if(bitmap!=null && signature.equals(menuRenderKey)) {
-      lastFrame=android.os.SystemClock.elapsedRealtime();return menuRenderAsset;
-    }
-    boolean reuse=menuRenderKey!=null && bitmap!=null && !gameContent
-        && bitmap.getWidth()==menu.width && bitmap.getHeight()==menu.height;
-    if(!reuse)clearScreen();
-    try {
-      if(!reuse){bitmap=Bitmap.createBitmap(menu.width,menu.height,Bitmap.Config.RGB_565);target=new Canvas(bitmap);}
-      target.drawColor(color(background));p.reset();p.setAntiAlias(false);p.setFilterBitmap(false);
-      String key=menu.imageKey(mapping);Bitmap asset=key==null?null:images.getKey(key);
-      if(asset!=null) {
-        target.drawBitmap(asset,(menu.width-asset.getWidth())/2f,(menu.height-asset.getHeight())/2f,p);
-        renderedImages++;
-      } else {
-        if(!menu.kind.equals("main_menu")) {clearScreen();return false;}
-        if(foreground==background)foreground=background==0xffff?0:0xffff;
-        p.setColor(color(foreground));p.setTypeface(Typeface.MONOSPACE);
-        int scale=Math.max(1,menu.height/170);p.setTextSize(16*scale);
-        target.drawText(menu.title.length()==0?"Menu":menu.title,8,22*scale,p);
-        int row=24*scale,visible=Math.max(1,(menu.height-32*scale)/row),start=Math.max(0,Math.min(menu.active-visible/2,menu.labels.size()-visible));
-        for(int i=start;i<menu.labels.size()&&i<start+visible;i++) {
-          int y=48*scale+(i-start)*row;
-          if(i==menu.active){p.setColor(color(foreground));target.drawRect(4,y-18*scale,menu.width-4,y+4*scale,p);p.setColor(color(background));}
-          else p.setColor(color(foreground));
-          target.drawText(menu.labels.get(i),10,y,p);
-        }
-      }
-      contentVersion++;lastFrame=android.os.SystemClock.elapsedRealtime();setContentDescription("Bruce menu snapshot: "+menu.selected());
-      menuRenderKey=signature;menuRenderAsset=asset!=null;if(!reuse)requestLayout();postInvalidateOnAnimation();return menuRenderAsset;
-    }catch(RuntimeException|OutOfMemoryError e){clearScreen();return false;}
-  }
-  void clearImages() { menuRenderKey=null;images.clear(); }
-  long renderedImages() { return renderedImages; }
-  long gifPreviews() { return gifPreviews; }
   private final WindowBudget geometry = new WindowBudget(4, 4, 10000);
 
   MirrorView(Context c) {
     super(c);
-    setContentDescription("No received screen. Use CONNECT.");
+    artwork = new CatalogArtwork(c.getAssets());
+    updateSamplingLayer();
+    setContentDescription(EMPTY_DESCRIPTION);
   }
 
   void reset() {
     clearScreen();
-    contentVersion = presentedVersion = presentedUpdates = lastPresentedAt = gameFramesComposed = presentedGameFrame = 0;
-    totalRejected = imagePackets = renderedImages = gifPreviews = 0; lastRejection = "None";
+    contentVersion = presentedVersion = presentedUpdates = lastPresentedAt = 0;
+    totalRejected = imagePackets = 0;
+    lastRejection = lastImageDetail = "None";
   }
 
   /** Erase stale pixels while retaining the last capture's diagnostic evidence. */
   void clearScreen() {
-    spriteCanvas.setBitmap(null);spriteCanvasBitmap=null;gameSprites.clear();gamePixels.reset();powerDialog.reset();
-    menuRenderKey=null;
-    if (gameBack != null && gameBack != bitmap) gameBack.recycle();
-    gameBack = null; gameBackCanvas = null;
+    menuMode = false;
+    menu = null;
+    menuArtwork = null;
+    powerDialog.reset();
     if (bitmap != null) bitmap.recycle();
     bitmap = null;
     target = null;
     lastFrame = 0;
-    gameContent = false;
     partial = false;
     rejected = 0;
     geometry.reset();
     draws.reset();
-    setContentDescription("No received screen. Use CONNECT.");
+    setContentDescription(EMPTY_DESCRIPTION);
+    requestLayout();
     invalidate();
-  }
-
-  long lastFrame() {
-    return lastFrame;
   }
 
   boolean partial() {
@@ -252,32 +213,57 @@ final class MirrorView extends View {
   int rejected() {
     return rejected;
   }
-  long totalRejected() { return totalRejected; }
-  long imagePackets() { return imagePackets; }
-  String lastRejection() { return lastRejection; }
+
+  long totalRejected() {
+    return totalRejected;
+  }
+
+  long imagePackets() {
+    return imagePackets;
+  }
+
+  String lastImageDetail() {
+    return lastImageDetail;
+  }
+
+  String lastRejection() {
+    return lastRejection;
+  }
 
   private void ensureGlyphAtlas() {
     if (glyphAtlas != null) return;
     int[] pixels = new int[96 * 128];
-    for (int g=0;g<256;g++) for (int x=0;x<5;x++) {
-      int bits=StockGlyphs.column(g,x);
-      for (int y=0;y<8;y++) if ((bits&(1<<y))!=0)
-        pixels[((g/16)*8+y)*96+(g%16)*6+x]=Color.WHITE;
-    }
-    glyphAtlas=Bitmap.createBitmap(pixels,96,128,Bitmap.Config.ARGB_8888);
+    for (int g = 0; g < 256; g++)
+      for (int x = 0; x < 5; x++) {
+        int bits = StockGlyphs.column(g, x);
+        for (int y = 0; y < 8; y++)
+          if ((bits & (1 << y)) != 0)
+            pixels[((g / 16) * 8 + y) * 96 + (g % 16) * 6 + x] = Color.WHITE;
+      }
+    glyphAtlas = Bitmap.createBitmap(pixels, 96, 128, Bitmap.Config.ARGB_8888);
+    glyphAtlas.setDensity(Bitmap.DENSITY_NONE);
   }
 
-  private void drawGlyph(int glyph,int x,int y,int scale,int fg,int bg,boolean opaque) {
-    if (x>=bitmap.getWidth() || y>=bitmap.getHeight() || x+6*scale<=0 || y+8*scale<=0) return;
+  private void drawGlyph(int glyph, int x, int y, int scale, int fg, int bg, boolean opaque) {
+    if (x >= bitmap.getWidth()
+        || y >= bitmap.getHeight()
+        || x + 6 * scale <= 0
+        || y + 8 * scale <= 0) return;
     p.setColorFilter(null);
     p.setStyle(Paint.Style.FILL);
-    if(opaque){p.setColor(color(bg));target.drawRect(x,y,x+6*scale,y+8*scale,p);}
-    glyphSource.set((glyph%16)*6,(glyph/16)*8,(glyph%16)*6+6,(glyph/16)*8+8);
-    glyphTarget.set(x,y,x+6*scale,y+8*scale);
-    if(glyphColorFilter==null || glyphFilterColor!=fg){glyphFilterColor=fg;glyphColorFilter=new PorterDuffColorFilter(color(fg),PorterDuff.Mode.SRC_IN);}
+    if (opaque) {
+      p.setColor(color(bg));
+      target.drawRect(x, y, x + 6 * scale, y + 8 * scale, p);
+    }
+    glyphSource.set((glyph % 16) * 6, (glyph / 16) * 8, (glyph % 16) * 6 + 6, (glyph / 16) * 8 + 8);
+    glyphTarget.set(x, y, x + 6 * scale, y + 8 * scale);
+    if (glyphColorFilter == null || glyphFilterColor != fg) {
+      glyphFilterColor = fg;
+      glyphColorFilter = new PorterDuffColorFilter(color(fg), PorterDuff.Mode.SRC_IN);
+    }
     p.setColorFilter(glyphColorFilter);
     p.setFilterBitmap(false);
-    target.drawBitmap(glyphAtlas,glyphSource,glyphTarget,p);
+    target.drawBitmap(glyphAtlas, glyphSource, glyphTarget, p);
     p.setColorFilter(null);
   }
 
@@ -294,17 +280,21 @@ final class MirrorView extends View {
         ((rgb >> 11) & 31) * 255 / 31, ((rgb >> 5) & 63) * 255 / 63, (rgb & 31) * 255 / 31);
   }
 
+  private static Bitmap createSurface(int width, int height, Bitmap.Config config) {
+    Bitmap result = Bitmap.createBitmap(width, height, config);
+    result.setDensity(Bitmap.DENSITY_NONE);
+    return result;
+  }
+
   boolean apply(byte[] b) {
-    menuRenderKey=null;
     if (!FrameValidator.valid(b)) {
       reject();
       return false;
     }
-    if(!gameBatch)b=powerDialog.text(b,bitmap==null?0:bitmap.getWidth(),bitmap==null?0:bitmap.getHeight());
+    b =
+        powerDialog.text(
+            b, bitmap == null ? 0 : bitmap.getWidth(), bitmap == null ? 0 : bitmap.getHeight());
     int op = b[2] & 255;
-    int[] length = {
-      5, 13, 13, 15, 15, 11, 11, 17, 17, 13, 13, 13, 19, 17, 13, 13, 13, 13, 12, 0, 11, 11
-    };
     if (op == 99) {
       if (b.length != 8) {
         reject();
@@ -322,28 +312,26 @@ final class MirrorView extends View {
         }
         Bitmap candidate = null;
         try {
-          candidate = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
+          candidate = createSurface(w, h, Bitmap.Config.RGB_565);
+          candidate.eraseColor(Color.BLACK);
           Canvas next = new Canvas(candidate);
           if (bitmap != null) bitmap.recycle();
           bitmap = candidate;
           target = next;
-          bitmap.eraseColor(Color.BLACK);
           lastFrame = 0;
-        } catch (OutOfMemoryError e) {
+        } catch (OutOfMemoryError | RuntimeException e) {
           if (candidate != null) candidate.recycle();
           reject();
           return false;
         }
+        requestLayout();
+        invalidate();
       }
-      requestLayout();
-      invalidate();
       return true;
     }
-    if (op >= length.length
-        || op == 19
-        || b.length < length[op]
-        || ((op < 14 || op > 18) && b.length != length[op])
-        || target == null) {
+    // FrameValidator already checks every wire length. There is no need to
+    // allocate and re-validate a length table for each incoming draw record.
+    if (op == 98 || target == null) {
       reject();
       return false;
     }
@@ -353,25 +341,34 @@ final class MirrorView extends View {
     }
     p.reset();
     p.setAntiAlias(false);
+    p.setDither(false);
     p.setStyle(Paint.Style.STROKE);
     p.setStrokeWidth(1);
-    float x = op == 0 ? 0 : s(b, 3), y = op == 0 ? 0 : s(b, 5);
+    int x = op == 0 ? 0 : s(b, 3), y = op == 0 ? 0 : s(b, 5);
+    int panelWidth = bitmap.getWidth(), panelHeight = bitmap.getHeight();
     switch (op) {
       case 0:
         target.drawColor(color(u(b, 3)));
-        rejected = 0; partial = false;
+        rejected = 0;
+        partial = false;
         break;
       case 1:
       case 2:
       case 3:
       case 4:
         {
-          float w = u(b, 7), h = u(b, 9);
+          int w = u(b, 7), h = u(b, 9);
           p.setColor(color(u(b, op < 3 ? 11 : 13)));
-          p.setStyle((op == 2 || op == 4) ? Paint.Style.FILL : Paint.Style.STROKE);
-          RectF r = new RectF(x, y, x + w, y + h);
-          if (op < 3) target.drawRect(r, p);
-          else target.drawRoundRect(r, u(b, 11), u(b, 11), p);
+          if (op < 3) {
+            p.setStyle(Paint.Style.FILL);
+            if (op == 1) LcdRaster.rectangle(x, y, w, h, panelWidth, panelHeight, lcdSink);
+            else LcdRaster.fill(x, y, w, h, panelWidth, panelHeight, lcdSink);
+          } else {
+            p.setStyle(op == 4 ? Paint.Style.FILL : Paint.Style.STROKE);
+            primitiveBounds.set(x, y, x + w, y + h);
+            target.drawRoundRect(primitiveBounds, u(b, 11), u(b, 11), p);
+            partial = true;
+          }
           break;
         }
       case 5:
@@ -379,18 +376,21 @@ final class MirrorView extends View {
         p.setColor(color(u(b, 9)));
         p.setStyle(op == 6 ? Paint.Style.FILL : Paint.Style.STROKE);
         target.drawCircle(x, y, u(b, 7), p);
+        partial = true;
         break;
       case 7:
       case 8:
         {
-          Path path = new Path();
-          path.moveTo(x, y);
-          path.lineTo(s(b, 7), s(b, 9));
-          path.lineTo(s(b, 11), s(b, 13));
-          path.close();
           p.setColor(color(u(b, 15)));
-          p.setStyle(op == 8 ? Paint.Style.FILL : Paint.Style.STROKE);
-          target.drawPath(path, p);
+          p.setStyle(Paint.Style.FILL);
+          if (op == 8) {
+            LcdRaster.triangle(
+                x, y, s(b, 7), s(b, 9), s(b, 11), s(b, 13), panelWidth, panelHeight, lcdSink);
+          } else {
+            LcdRaster.line(x, y, s(b, 7), s(b, 9), panelWidth, panelHeight, lcdSink);
+            LcdRaster.line(s(b, 7), s(b, 9), s(b, 11), s(b, 13), panelWidth, panelHeight, lcdSink);
+            LcdRaster.line(s(b, 11), s(b, 13), x, y, panelWidth, panelHeight, lcdSink);
+          }
           break;
         }
       case 9:
@@ -398,23 +398,28 @@ final class MirrorView extends View {
         p.setColor(color(u(b, 11)));
         p.setStyle(op == 10 ? Paint.Style.FILL : Paint.Style.STROKE);
         target.drawOval(x - u(b, 7), y - u(b, 9), x + u(b, 7), y + u(b, 9), p);
+        partial = true;
         break;
       case 11:
         p.setColor(color(u(b, 11)));
-        target.drawLine(x, y, s(b, 7), s(b, 9), p);
+        p.setStyle(Paint.Style.FILL);
+        LcdRaster.line(x, y, s(b, 7), s(b, 9), panelWidth, panelHeight, lcdSink);
         break;
       case 12:
         {
           float outer = u(b, 7), inner = u(b, 9);
-          if (inner > outer) { reject(); return false; }
+          if (inner > outer) {
+            reject();
+            return false;
+          }
           float radius = (outer + inner) / 2;
           p.setStrokeWidth(Math.max(1, outer - inner));
           p.setColor(color(u(b, 15)));
           int start = u(b, 11) % 360, end = u(b, 13);
           int sweep = end - start;
           if (sweep < 0) sweep = ((sweep % 360) + 360) % 360;
-          target.drawArc(new RectF(x-radius,y-radius,x+radius,y+radius), start+90,
-              Math.min(sweep,360), false,p);
+          primitiveBounds.set(x - radius, y - radius, x + radius, y + radius);
+          target.drawArc(primitiveBounds, start + 90, Math.min(sweep, 360), false, p);
           partial = true;
           break;
         }
@@ -429,57 +434,73 @@ final class MirrorView extends View {
       case 16:
       case 17:
         {
-          try { ensureGlyphAtlas(); }
-          catch (OutOfMemoryError e) { reject("Font atlas allocation failed"); return false; }
-          if(!NativeText.render(b,bitmap.getWidth(),this::drawGlyph)) {
-            reject("Unsupported text glyph or scale");return false;
+          try {
+            ensureGlyphAtlas();
+          } catch (OutOfMemoryError e) {
+            reject("Font atlas allocation failed");
+            return false;
           }
-          partial = true; // Font/datum changes are not signalled by the stock protocol.
+          if (!NativeText.render(b, bitmap.getWidth(), textSink)) {
+            reject("Unsupported text glyph or scale");
+            return false;
+          }
+          partial = true; // Font face/metrics are absent even when alignment is encoded.
           break;
         }
       case 18:
         imagePackets++;
-        Bitmap image = images.get(b);
+        Bitmap image = artwork.resolve(b, panelWidth, panelHeight);
         if (image == null) {
-          reject(images.failure());
+          String wire =
+              new String(b, 12, b.length - 12, java.nio.charset.StandardCharsets.US_ASCII)
+                  .replaceAll("[^ -~]", "?");
+          lastImageDetail =
+              panelWidth
+                  + "x"
+                  + panelHeight
+                  + " fs="
+                  + (b[11] & 255)
+                  + " length="
+                  + b.length
+                  + " path="
+                  + (wire.isEmpty() ? "<empty>" : wire);
+          reject("Image missing from catalog or mismatched screen profile");
           return false;
         }
-        if (u(b,7)>1) { reject("Invalid image centering flag"); return false; }
-        if (u(b,7)==1) {
-          x += (bitmap.getWidth()-image.getWidth())/2;
-          y += (bitmap.getHeight()-image.getHeight())/2;
+        if (u(b, 7) == 1) {
+          x += (panelWidth - image.getWidth()) / 2;
+          y += (panelHeight - image.getHeight()) / 2;
         }
-        p.setStyle(Paint.Style.FILL); p.setFilterBitmap(false);
-        target.drawBitmap(image,x,y,p);
-        renderedImages++;
-        String imageKey=ThemeImages.recordKey(b);
-        if(imageKey!=null && imageKey.toLowerCase(java.util.Locale.ROOT).endsWith(".gif")) gifPreviews++;
-        partial=true; // GIF first-frame preview; stock sends no animation-frame clock.
+        p.setFilterBitmap(false);
+        target.drawBitmap(image, x, y, p);
         break;
       case 20:
         p.setColor(color(u(b, 9)));
-        target.drawLine(x, y, x, y + u(b, 7), p);
+        p.setStyle(Paint.Style.FILL);
+        LcdRaster.fill(x, y, 1, u(b, 7), panelWidth, panelHeight, lcdSink);
         break;
       case 21:
         p.setColor(color(u(b, 9)));
-        target.drawLine(x, y, x + u(b, 7), y, p);
+        p.setStyle(Paint.Style.FILL);
+        LcdRaster.fill(x, y, u(b, 7), 1, panelWidth, panelHeight, lcdSink);
         break;
       default:
         reject();
         return false;
     }
     contentVersion++;
-    if (!gameBatch) gameContent = false;
     lastFrame = android.os.SystemClock.elapsedRealtime();
-    setContentDescription(
-        "Received Bruce screen. Approximate rendering; text fonts and images may differ.");
-    if (!gameBatch) postInvalidateOnAnimation();
+    if (!RECEIVED_DESCRIPTION.contentEquals(
+        getContentDescription() == null ? "" : getContentDescription()))
+      setContentDescription(RECEIVED_DESCRIPTION);
+    postInvalidateOnAnimation();
     return true;
   }
 
   private void reject() {
     reject("Invalid or unsupported draw, geometry or rate limit");
   }
+
   private void reject(String reason) {
     partial = true;
     rejected++;
@@ -489,48 +510,81 @@ final class MirrorView extends View {
 
   @Override
   protected void onMeasure(int width, int height) {
-    int w = MeasureSpec.getSize(width);
     float density = getResources().getDisplayMetrics().density;
+    int horizontalPadding = getPaddingLeft() + getPaddingRight();
+    int verticalPadding = getPaddingTop() + getPaddingBottom();
+    int w =
+        MeasureSpec.getMode(width) == MeasureSpec.UNSPECIFIED
+            ? Math.max(
+                getSuggestedMinimumWidth(),
+                (bitmap == null ? Math.round(240 * density) : bitmap.getWidth())
+                    + horizontalPadding)
+            : MeasureSpec.getSize(width);
     // Reserve room for connection, actions, rotary controls and app navigation.
     // Small phones need a smaller preview; the source bitmap remains unchanged.
     getWindowVisibleDisplayFrame(windowFrame);
-    int availableHeight = windowFrame.height() > 0 ? windowFrame.height()
-        : getResources().getDisplayMetrics().heightPixels;
-    int previewLimit = Math.max(Math.round(96 * density), availableHeight - Math.round(488 * density));
+    int availableHeight =
+        windowFrame.height() > 0
+            ? windowFrame.height()
+            : getResources().getDisplayMetrics().heightPixels;
+    int previewLimit =
+        Math.max(Math.round(96 * density), availableHeight - Math.round(488 * density));
     int h =
         bitmap == null
-            ? Math.round(96 * density)
-            : Math.min(previewLimit, Math.round(w * (float) bitmap.getHeight() / bitmap.getWidth()));
+            ? Math.round(96 * density) + verticalPadding
+            : Math.round(
+                    Math.max(0, w - horizontalPadding)
+                        * (float) bitmap.getHeight()
+                        / bitmap.getWidth())
+                + verticalPadding;
+    if (expanded) {
+      if (MeasureSpec.getMode(height) != MeasureSpec.UNSPECIFIED) h = MeasureSpec.getSize(height);
+    } else h = Math.min(previewLimit, h);
     // An unavailable screen should not push the actual controls below the fold.
     // Respect an exact parent size in renderer fixtures and embedded layouts.
-    setMeasuredDimension(resolveSize(w, width), resolveSize(Math.min(h, 800), height));
+    setMeasuredDimension(
+        resolveSize(w, width), resolveSize(Math.max(getSuggestedMinimumHeight(), h), height));
   }
 
   @Override
   protected void onDraw(Canvas c) {
     super.onDraw(c);
     c.drawColor(Color.BLACK);
+    if (menuMode) {
+      drawMenu(c);
+      return;
+    }
     Paint p = viewPaint;
     p.reset();
+    p.setDither(false);
+    p.setAntiAlias(false);
     if (bitmap == null) {
       p.setColor(0xffbab0c0);
       p.setTextSize(16 * getResources().getDisplayMetrics().scaledDensity);
       p.setTextAlign(Paint.Align.CENTER);
-      c.drawText("No screen received", getWidth() / 2f, getHeight() / 2f, p);
+      p.setAntiAlias(true);
+      float x = (getPaddingLeft() + getWidth() - getPaddingRight()) / 2f;
+      float y =
+          (getPaddingTop() + getHeight() - getPaddingBottom() - p.ascent() - p.descent()) / 2f;
+      c.drawText("No screen received", x, y, p);
     } else {
-      float scale =
-          Math.min(
-              getWidth() / (float) bitmap.getWidth(), getHeight() / (float) bitmap.getHeight());
-      float w = bitmap.getWidth() * scale, h = bitmap.getHeight() * scale;
-      displayBounds.set(
-          (getWidth() - w) / 2, (getHeight() - h) / 2, (getWidth() + w) / 2, (getHeight() + h) / 2);
-      p.setFilterBitmap(false);
+      if (!viewport.fit(
+          bitmap.getWidth(),
+          bitmap.getHeight(),
+          getWidth(),
+          getHeight(),
+          getPaddingLeft(),
+          getPaddingTop(),
+          getPaddingRight(),
+          getPaddingBottom(),
+          scalingMode)) return;
+      displayBounds.set(viewport.left, viewport.top, viewport.right, viewport.bottom);
+      p.setFilterBitmap(viewport.filtered);
       c.drawBitmap(bitmap, null, displayBounds, p);
       if (lastFrame > 0 && contentVersion != presentedVersion) {
         presentedVersion = contentVersion;
         presentedUpdates++;
         lastPresentedAt = android.os.SystemClock.elapsedRealtime();
-        if (gameContent) presentedGameFrame = gameFramesComposed;
       }
     }
   }

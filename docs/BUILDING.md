@@ -1,53 +1,54 @@
-# Building Bruce Trigger 1.0.1
+# Build and verify
 
-The maintained build path for this release is **Android Studio / Gradle**. The source tree matches the Java and Android resource files included in the maintainer's uploaded Android Studio 1.0.1 project. The APK distributed in GitHub Releases is signed separately and must not be committed to the source repository.
+Open the directory containing `settings.gradle` in Android Studio. Select JDK 17 for Gradle and install Android SDK Platform 35, Platform-Tools and Build Tools 34.0.0. The project uses Android Gradle Plugin 8.7.3 and the checksum-pinned Gradle 8.14.8 wrapper. Build dependencies have verification metadata. Install Git and Python 3.9+ on the build machine. Gradle prepares companion assets from three exact Git revisions at build time. The first build fetches public sources into `.gradle/companion-repos/`. Subsequent builds can use that cache offline. Set `BRUCE_CONTENT_REPOS` to the parent of existing clones named pocket-buffer, bruce-arcade and bruce-firmware-themes to build entirely from local Git objects. Every pinned commit must be present. Set `PYTHON` to a Python executable path if needed. The Android runtime uses only platform APIs.
 
-## Requirements
+| Release setting | Value |
+| --- | --- |
+| Application ID | `com.tabgrinder.brucetrigger` |
+| Version | `1.0.4` (104), debug `1.0.4-fix1` |
+| Android | Minimum API 26, target and compile API 35 |
+| Debug application ID | `com.tabgrinder.brucetrigger.debug` |
 
-- Android Studio with Android SDK Platform 35 installed.
-- JDK 17 for the Gradle daemon.
-- Gradle Wrapper 8.9 (`gradle/wrapper/gradle-wrapper.properties`).
-- Android Gradle Plugin 8.7.3 (root `build.gradle`).
+## Compile
 
-## Debug build
-
-Open the directory containing `settings.gradle` in Android Studio, allow Gradle sync and use **Build > Build APK(s)**. To build using the included wrapper:
-
-```powershell
-.\gradlew.bat :app:assembleDebug
-```
-
-The output is `app/build/outputs/apk/debug/app-debug.apk`.
-
-## Signed Release build
-
-Use **Build > Generate Signed Bundle / APK > APK**, choose the existing private keystore, and select the `release` build variant. Alternatively, configure secure release signing locally without committing your key or credentials. After a successful build, the release APK is available under the destination selected in the signing wizard, often `app/release/app-release.apk`.
-
-The application ID is `com.tabgrinder.brucetrigger`, version name `1.0.1`, code `101`. Do not add `.test` to the **release** application ID. Do not hardcode `android:debuggable` in `AndroidManifest.xml`.
-
-## Verify the release
-
-Use your Android SDK `apksigner` utility to verify the signed APK:
-
-```powershell
-& "$env:LOCALAPPDATA\Android\Sdk\build-tools\35.0.0\apksigner.bat" verify --verbose --print-certs "PATH_TO_APP_RELEASE_APK"
-```
-
-Check version and package with Android Studio's APK Analyzer. Compare the SHA-256 with the checksum provided in the same release:
-
-```powershell
-Get-FileHash "PATH_TO_APP_RELEASE_APK" -Algorithm SHA256
-```
-
-The v1.0.1 checks are documented in [`VALIDATION_v1.0.1.md`](VALIDATION_v1.0.1.md). The historical 1.0 validation is preserved in [`../VALIDATION.md`](../VALIDATION.md).
-
-## Regression tests
+From the project root on Windows, with Java 17 and Python 3 available on PATH, run the following commands in PowerShell.
 
 ```powershell
 python tools/test.py
-python tools/test_usb.py
+.\gradlew.bat :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease
 ```
 
-These are host tests with USB doubles; they do not substitute for hardware validation. The older `tools/build.py` / `tools/check_apk.py` path is a separate legacy Android SDK pipeline and should not be used to identify or verify the APK generated through Android Studio for v1.0.1.
+On Linux or macOS, use `python3 tools/test.py` and `./gradlew` with the same tasks. Point `ANDROID_HOME` to your SDK when building outside Android Studio. The host test runner compiles the production protocol, USB controller and renderer logic, then exercises them using recorded-format inputs and Android USB doubles. Lint writes its results under `app/build/reports/`.
 
-The private keystore, passwords, `local.properties`, APK build products, `.gradle/`, and `.idea/` must not be committed to GitHub.
+## Verify the package and Android decoders
+
+Run `python3 tools/verify_apk_content.py app/build/outputs/apk/release/app-release-unsigned.apk`. A second argument can supply the parent of three clean pinned checkouts. The verifier compares every packaged install file and license to upstream and checks for extra or missing files. It uses the Git cache by default.
+
+On a connected Android test device run the following from the project root.
+
+```sh
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell am instrument -w com.tabgrinder.brucetrigger.debug.test/com.tabgrinder.brucetrigger.ContentInstrumentation
+```
+
+The instrumentation uses the installed debug app's assets. The instrumentation checks native records, all 352 menu-to-art mappings, ten clipped paths and the pixel output of the Android view when navigating and disconnecting.
+
+## Sign and verify an APK
+
+A command-line release build produces `app/build/outputs/apk/release/app-release-unsigned.apk`. In Android Studio, choose **Build → Generate Signed App Bundle or APK → APK**, select the existing production key and the **release** variant. Keep signing material outside the repository. Debug builds use a separate application ID.
+
+For a distributed APK, run the following checks with Android Build Tools on PATH. The signing certificate for the public v1.0.2 and the supplied Light v1.0.3 APKs has SHA-256 fingerprint `041ca9035b9e807025a0b12c3f01229800448267d1f17a46ec517cdf4514440b`.
+
+```powershell
+apksigner verify --verbose --print-certs BruceTrigger-v1.0.4.apk
+zipalign -c 4 BruceTrigger-v1.0.4.apk
+Get-FileHash BruceTrigger-v1.0.4.apk -Algorithm SHA256
+```
+
+Record the SHA-256 of the production artifact after signing. The supplied reference APK fingerprint is preserved in [Light baseline metadata](BASELINE_LIGHT.json). The certificate fingerprint identifies the signer. The APK hash identifies the exact file.
+
+## Physical acceptance
+
+Use the distributed APK on each target board. Select the default Bruce theme, connect, start the mirror, and compare the highlighted item on both displays. Exercise PREV, NEXT, SELECT and EXIT through a submenu. Return to the main menu, stop the mirror, disconnect and reconnect. Confirm the new session takes input once per press. Record the phone model, Android version, exact board revision, firmware label and APK hash with the result.

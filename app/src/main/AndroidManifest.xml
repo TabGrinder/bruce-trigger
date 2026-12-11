@@ -1,8 +1,9 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" android:versionCode="102" android:versionName="1.0.2">
- <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
  <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
- <application  android:label="Bruce Trigger" android:icon="@mipmap/ic_launcher" android:theme="@style/AppTheme" android:allowBackup="false" android:fullBackupContent="@xml/backup_rules" android:dataExtractionRules="@xml/data_extraction_rules" android:usesCleartextTraffic="false" android:supportsRtl="true">
-  <activity android:name="com.tabgrinder.brucetrigger.MainActivity" android:exported="true" android:enableOnBackInvokedCallback="false" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize">
+ <application android:label="Bruce Trigger" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@style/AppTheme" android:allowBackup="false" android:fullBackupContent="@xml/backup_rules" android:dataExtractionRules="@xml/data_extraction_rules" android:usesCleartextTraffic="false" android:supportsRtl="true">
+  <activity android:name=".CompanionActivity" android:exported="false" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden" />
+  <!-- API 33+ opts out of predictive Back; older Android versions ignore this one attribute. -->
+  <activity android:name="com.tabgrinder.brucetrigger.MainActivity" android:exported="true" android:enableOnBackInvokedCallback="false" tools:ignore="UnusedAttribute" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden">
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
   </activity>
  </application>

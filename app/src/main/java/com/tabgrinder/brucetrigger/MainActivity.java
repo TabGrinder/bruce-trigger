@@ -4,8 +4,8 @@ import android.app.*;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.graphics.*;
-import android.hardware.usb.*;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.usb.*;
 import android.net.Uri;
 import android.os.*;
 import android.view.*;
@@ -25,92 +25,62 @@ public final class MainActivity extends Activity implements TransportListener {
   private SessionStore sessions;
   private UsbController usb;
   private EncoderControl encoderControl;
-  private final GameInputQueue gameInputs = new GameInputQueue();
-  private final Runnable gameInputTick = this::drainGameInput;
-  private final GameControlButton.Input gameButtons = new GameControlButton.Input() {
-    public boolean enabled(){return gameInputMode();}
-    public boolean press(String command,boolean repeat){return queueGameInput(command,repeat);}
-    public void release(String command){gameInputs.release(command);}
-  };
-  private boolean linkReady() { return usb.isReady(); }
-  private boolean linkIdle() { return usb.commandIdle(); }
-  private boolean linkCommand(String c) {
-    boolean sent=usb.command(c);
-    if(sent && menuMode && c.startsWith("nav ")) {
-      menuSnapshot=null;menuDue=0;menuNavigationAt=SystemClock.elapsedRealtime();
-      ui.removeCallbacks(menuTick);ui.post(menuTick);updateScreenStatus();
-    }
-    return sent;
+
+  private boolean linkReady() {
+    return usb.isReady();
   }
-  private int linkToken() { return usb.sessionToken(); }
-  private boolean linkMatches(int t) { return usb.matchesSession(t); }
-  private void closeLinks(String reason) { cancelConnect(); usb.closeSafely(reason); }
+
+  private boolean linkIdle() {
+    return usb.commandIdle();
+  }
+
+  private int linkToken() {
+    return usb.sessionToken();
+  }
+
+  private boolean linkMatches(int t) {
+    return usb.matchesSession(t);
+  }
+
+  private void closeLinks(String reason) {
+    cancelConnect();
+    usb.closeSafely(reason);
+  }
+
   private static final int FLOW_IDLE = 0,
       FLOW_CONNECT = 1,
       FLOW_VERIFY = 2,
-      FLOW_THEME = 3,
-      FLOW_NATIVE = 4,
+      FLOW_INITIAL_MENU = 3,
+      FLOW_INITIAL_MENU_WAIT = 4,
       FLOW_PROBE = 5,
-      FLOW_CHECK_ROOT = 7,
-      FLOW_STOP_CAPTURE = 8,
-      FLOW_RETURN_ROOT = 9,
-      FLOW_PREPARE_SELECTION = 10,
-      FLOW_WAIT_CAPTURE = 11,
-      FLOW_VERIFY_SELECTION = 12,
-      FLOW_SELECTION_SENT = 13,
-      FLOW_WAIT_ROOT = 14,
-      FLOW_STOP_FOR_GAME = 15,
-      FLOW_START_GAME = 16,
-      FLOW_RESUME_NATIVE = 17,
-      FLOW_FILES_CHECK = 18, FLOW_FILES_WAIT = 19, FLOW_FILE_INFO = 20, FLOW_FILE_RETURN = 21,
-      FLOW_FILES_ROOT_QUERY = 22, FLOW_FILES_ROOT_WAIT = 23;
+      FLOW_NATIVE = 6,
+      FLOW_ORPHAN_STOP = 7,
+      FLOW_WAIT_SCRIPT_EXIT = 8,
+      FLOW_CHECK_STOP = 9,
+      FLOW_WAIT_STOP_MENU = 10,
+      FLOW_STOP = 11,
+      FLOW_THEME = 12,
+      FLOW_THEME_WAIT = 13;
+  private boolean menuDisplay;
+  private long seenMenu, nextMenuPoll, nextThemePoll, lastMenuReplyAt, seenTheme;
+  private String checkedManifest, displayedMenuSignature, lastMenuReport = "None";
+  private final Runnable menuRefresh = this::refreshMenu;
+
+  private boolean expandedMirror, interpreterStartConfirmed;
+  private long selectionQuerySeen;
   private int connectStep, connectToken;
   private long connectDeadline;
   private final Runnable connectTick = this::advanceConnect;
-  private boolean menuMode, menuRequired, menuImageShown;
-  private boolean gamePresentation, gameNativePresentation;
-  private boolean gameReturnToNative;
-  private String pendingGameTemplate, pendingFilesPath;
-  private boolean pendingMegalodon;
-  private long filesRevision;
-  private long filesRedrawAt;
-  private int filesExitCommands, filesExitLimit;
-  private long filesEscapeAt;
-  private int filesExitRetries;
-  private boolean filesExitUnconfirmed;
-  private boolean filesRootVerified;
-  private boolean gameRefreshPending;
-  private final Runnable gameTick = () -> { gameRefreshPending = false; advanceGame(); };
-
-  /** Do not debounce a continuous USB stream: keep the earliest queued render. */
-  private void scheduleGameRefresh(long delay) {
-    if (!foreground || !gamePresentation || gameRefreshPending) return;
-    gameRefreshPending = true;
-    ui.postDelayed(gameTick, delay);
-  }
-
-  private void cancelGameRefresh() {
-    ui.removeCallbacks(gameTick);
-    gameRefreshPending = false;
-  }
-  private boolean nativeFromTheme, nativeEntrySeen, themeSelectSent;
-  private boolean warmRootSelection;
-  private long warmRootEntries;
-  private RemoteMenu pendingRootSelection;
-  private String rootCaptureKey, returnImageKey, menuProblem="";
-  private long lastNativeDrawAt, selectionQuerySeen;
-  private long menuNavigationAt, menuLatencyMs=-1, openingAt, openingMs=-1;
-  private RemoteMenu menuSnapshot;
-  private Map<String,String> menuMappings=Collections.emptyMap();
-  private int menuForeground=0xf81f,menuBackground;
-  private long menuDue,menuReceivedAt,menuReplySeen;
-  private final Runnable menuTick=this::advanceMenu;
-
   private MirrorView mirror;
   private final NativeMirrorStream mirrorStream = new NativeMirrorStream();
   private FrameDecoder decoder;
   private LinearLayout root, page, nav;
-  private TextView connectionText, screenText, consoleText, inputText, usbStatusText, deviceSubtitle;
+  private TextView connectionText,
+      screenText,
+      consoleText,
+      inputText,
+      usbStatusText,
+      deviceSubtitle;
   private LinearLayout remoteKeys;
   private Button connectAction;
   private AlertDialog controlDialog;
@@ -149,6 +119,7 @@ public final class MainActivity extends Activity implements TransportListener {
   private final Runnable tick =
       new Runnable() {
         public void run() {
+          refreshMenu();
           updateScreenStatus();
           if (foreground) ui.postDelayed(this, 1000);
         }
@@ -165,51 +136,30 @@ public final class MainActivity extends Activity implements TransportListener {
         active = restored;
       if (active.equals("Remote") || active.equals("Device")) mainSection = active;
       sessionOffset = Math.max(0, state.getInt("sessionOffset", 0));
+      expandedMirror = state.getBoolean("expandedMirror", false);
     }
     store = new DeviceStore(this);
     sessions = new SessionStore(this);
     mirror = new MirrorView(this);
+    mirror.setScalingMode(store.scalingMode());
     usb = new UsbController(this, new SelectedTransportListener(this, () -> !isDestroyed()));
     decoder =
         new FrameDecoder(
             new FrameDecoder.Sink() {
               public void frame(byte[] packet) {
-                if (!usb.isReady() || !(gameNativePresentation && gamePresentation)
-                    && (!mirrorRequested || !usb.session.mirror.acceptsFrames(SystemClock.elapsedRealtime()))) return;
+                if (!usb.isReady()
+                    || !mirrorRequested
+                    || !usb.session.mirror.acceptsFrames(SystemClock.elapsedRealtime())) return;
                 byte[] accepted = mirrorStream.accept(packet, SystemClock.elapsedRealtime());
                 if (accepted == null) return;
-                // The stock image logger reuses image slots. A root snapshot
-                // owns presentation here; background records cannot overwrite it.
-                if (menuMode) {
-                  lastNativeDrawAt=SystemClock.elapsedRealtime();
-                  if ((accepted[2]&255)==0) menuDue=0;
-                  return;
-                }
                 if (mirror.apply(accepted)) {
                   if ((accepted[2] & 255) == 99) geometryPackets++;
                   else screenPackets++;
-                }
-                int opcode=accepted[2]&255;
-                lastNativeDrawAt=SystemClock.elapsedRealtime();
-                if(opcode==0 && themeSelectSent)nativeEntrySeen=true;
-                if(opcode==18 && !gamePresentation && !usb.session.externalInterpreter) {
-                  String key=NativeImageRecord.key(accepted);
-                  if(connectStep == FLOW_WAIT_CAPTURE || connectStep == FLOW_VERIFY_SELECTION)rootCaptureKey=key;
-                  else if(!nativeFromTheme || nativeEntrySeen) {
-                    returnImageKey=key;menuRequired=true;
-                    if(connectStep == FLOW_IDLE || connectStep == FLOW_SELECTION_SENT)beginConnectFlow(FLOW_CHECK_ROOT);
-                  }
                 }
                 scheduleOutput();
               }
 
               public void line(String t) {
-                if(gamePresentation && usb.session.game.marker(t,"UI_ON")) {
-                  if(!presentGameFrames(usb.session.game.takeNativeBoundary()))return;
-                  cancelGameInputs();gameNativePresentation=true;mirrorStream.beginOverlay(320,170);
-                } else if(gamePresentation && usb.session.game.marker(t,"UI_OFF")) {
-                  gameNativePresentation=false;mirrorStream.clearScreen();
-                }
                 if (t.contains("Guru Meditation") || t.trim().equals("Rebooting...")) {
                   mirrorRequested = false;
                   mirrorStream.invalidate();
@@ -241,7 +191,9 @@ public final class MainActivity extends Activity implements TransportListener {
 
   @Override
   protected void onStart() {
-    super.onStart(); foreground = true; ui.post(tick);
+    super.onStart();
+    foreground = true;
+    ui.post(tick);
     if ("Saved notes".equals(active)) render();
   }
 
@@ -252,10 +204,16 @@ public final class MainActivity extends Activity implements TransportListener {
   }
 
   @Override
+  public void onConfigurationChanged(android.content.res.Configuration configuration) {
+    super.onConfigurationChanged(configuration);
+    // Layout changes retain the current USB session and its evidence.
+    render();
+  }
+
+  @Override
   protected void onPause() {
     resumed = false;
     cancelUserInput();
-    pendingRootSelection=null;
     usb.cancelQueuedCommands();
     super.onPause();
   }
@@ -265,13 +223,12 @@ public final class MainActivity extends Activity implements TransportListener {
     foreground = false;
     root.setKeepScreenOn(false);
     ui.removeCallbacks(tick);
-    ui.removeCallbacks(menuTick);
-    cancelGameRefresh();
+    ui.removeCallbacks(menuRefresh);
+    menuDisplay = false;
     ui.removeCallbacks(refreshOutput);
     refreshPending = false;
     cancelConnect();
     usb.closeSafely("App left foreground");
-    mirror.clearImages();
     mirrorStream.clearScreen();
     decoder.reset();
     mirror.clearScreen();
@@ -284,7 +241,7 @@ public final class MainActivity extends Activity implements TransportListener {
     foreground = resumed = false;
     for (AlertDialog dialog : new ArrayList<>(ownedDialogs)) dialog.dismiss();
     ownedDialogs.clear();
-    cancelConnect(); mirror.clearImages();
+    cancelConnect();
     usb.destroy();
     ui.removeCallbacksAndMessages(null);
     super.onDestroy();
@@ -301,11 +258,15 @@ public final class MainActivity extends Activity implements TransportListener {
     out.putString("activeTab", active);
     out.putString("mainSection", mainSection);
     out.putInt("sessionOffset", sessionOffset);
+    out.putBoolean("expandedMirror", expandedMirror);
   }
 
   @Override
   public void onBackPressed() {
-    if (active.equals("Diagnostics") || active.equals("Saved notes")) {
+    if (expandedMirror) {
+      expandedMirror = false;
+      render();
+    } else if (active.equals("Diagnostics") || active.equals("Saved notes")) {
       active = mainSection;
       render();
     } else if (active.equals("Device")) {
@@ -390,7 +351,6 @@ public final class MainActivity extends Activity implements TransportListener {
   }
 
   private void render() {
-    cancelGameInputs();
     renderGeneration++;
     connectionText = null;
     connectAction = null;
@@ -402,6 +362,11 @@ public final class MainActivity extends Activity implements TransportListener {
     usbStatusText = null;
     deviceSubtitle = null;
     root.removeAllViews();
+    mirror.setExpanded(expandedMirror && active.equals("Remote"));
+    if (expandedMirror && active.equals("Remote")) {
+      renderExpandedMirror();
+      return;
+    }
     LinearLayout top = row();
     top.setPadding(dp(16), dp(6), dp(10), dp(6));
     LinearLayout identity = new LinearLayout(this);
@@ -429,7 +394,8 @@ public final class MainActivity extends Activity implements TransportListener {
     settings.setImageDrawable(new AppIcon("Settings", INK));
     settings.setScaleType(ImageView.ScaleType.FIT_CENTER);
     settings.setPadding(dp(13), dp(13), dp(13), dp(13));
-    settings.setBackground(FusionTheme.surface(getResources().getDisplayMetrics().density, false, false));
+    settings.setBackground(
+        FusionTheme.surface(getResources().getDisplayMetrics().density, false, false));
     settings.setContentDescription("Settings");
     settings.setFilterTouchesWhenObscured(true);
     settings.setOnClickListener(v -> settings());
@@ -455,7 +421,11 @@ public final class MainActivity extends Activity implements TransportListener {
     nav.setBackgroundColor(BG);
     for (String tab : new String[] {"Remote", "Device"}) {
       AppNavButton item = new AppNavButton(this, tab, tab.equals(mainSection));
-      item.setOnClickListener(v -> { active = mainSection = tab; render(); });
+      item.setOnClickListener(
+          v -> {
+            active = mainSection = tab;
+            render();
+          });
       nav.addView(item, new LinearLayout.LayoutParams(0, -1, 1));
     }
     int navHeight = dp(60 + 16 * Math.max(0, getResources().getConfiguration().fontScale - 1));
@@ -463,28 +433,101 @@ public final class MainActivity extends Activity implements TransportListener {
     updateScreenStatus();
   }
 
+  /** Reparent the existing view; expanding does not close, reopen or replay USB commands. */
+  private void renderExpandedMirror() {
+    LinearLayout bar = row();
+    bar.setPadding(dp(8), 0, dp(8), 0);
+    weighted(
+        bar,
+        button(
+            "Back",
+            () -> {
+              expandedMirror = false;
+              render();
+            }));
+    weighted(bar, button("Display", this::displayOptions));
+    weighted(bar, button("Status", this::screenStatus));
+    root.addView(bar);
+    if (mirror.getParent() instanceof ViewGroup)
+      ((ViewGroup) mirror.getParent()).removeView(mirror);
+    root.addView(mirror, new LinearLayout.LayoutParams(-1, 0, 1));
+    remoteKeys = row();
+    remoteKeys.setPadding(dp(4), 0, dp(4), 0);
+    String[] names = {"PREV", "NEXT", "SELECT", "EXIT"},
+        commands = {"nav prev", "nav next", "nav select", "nav esc"};
+    for (int i = 0; i < names.length; i++) {
+      final String command = commands[i];
+      Button key = new Button(this);
+      key.setText(names[i]);
+      key.setTextColor(INK);
+      key.setTextSize(12);
+      key.setAllCaps(false);
+      key.setMinHeight(dp(48));
+      key.setFilterTouchesWhenObscured(true);
+      key.setBackground(
+          FusionTheme.surface(getResources().getDisplayMetrics().density, true, false));
+      key.setOnClickListener(v -> send(command));
+      weighted(remoteKeys, key);
+    }
+    root.addView(remoteKeys);
+    inputText = text("", 12, MUTED);
+    inputText.setMaxLines(2);
+    inputText.setPadding(dp(12), dp(4), dp(12), dp(4));
+    root.addView(inputText);
+    updateScreenStatus();
+  }
+
+  private void displayOptions() {
+    String[] modes = {
+      "Auto — fit to screen", "Crisp — whole-pixel enlargement", "Smooth — fit with filtering"
+    };
+    new GuardedDialogBuilder(this)
+        .setTitle("Mirror display")
+        .setSingleChoiceItems(
+            modes,
+            mirror.scalingMode(),
+            (d, i) -> {
+              store.scalingMode(i);
+              mirror.setScalingMode(i);
+            })
+        .setPositiveButton(
+            expandedMirror ? "Compact view" : "Expand mirror",
+            (d, w) -> {
+              expandedMirror = !expandedMirror;
+              active = mainSection = "Remote";
+              render();
+            })
+        .setNegativeButton("Done", null)
+        .show();
+  }
+
   private void connectRow() {
     LinearLayout r = row();
     LinearLayout labels = new LinearLayout(this);
     labels.setOrientation(LinearLayout.VERTICAL);
     labels.addView(text("Bruce Device", 18, INK));
-    connectionText = text(status, 12, MUTED); labels.addView(connectionText);
+    connectionText = text(status, 12, MUTED);
+    labels.addView(connectionText);
     r.addView(labels, new LinearLayout.LayoutParams(0, -2, 1));
     connectAction = button("CONNECT", this::connectUsb);
-    r.addView(connectAction); page.addView(r);
+    r.addView(connectAction);
+    page.addView(r);
     updateScreenStatus();
   }
 
   private void remote() {
-    if (mirror.getParent() instanceof ViewGroup) ((ViewGroup) mirror.getParent()).removeView(mirror);
+    if (mirror.getParent() instanceof ViewGroup)
+      ((ViewGroup) mirror.getParent()).removeView(mirror);
     FrameLayout bezel = new FrameLayout(this);
-    bezel.setBackground(FusionTheme.surface(getResources().getDisplayMetrics().density, false, true));
+    bezel.setBackground(
+        FusionTheme.surface(getResources().getDisplayMetrics().density, false, true));
     bezel.setPadding(dp(8), dp(8), dp(8), dp(8));
     bezel.addView(mirror, new FrameLayout.LayoutParams(-1, -1));
     page.addView(bezel, new LinearLayout.LayoutParams(-1, dp(180)));
     LinearLayout statusRow = row();
     statusRow.setPadding(dp(10), 0, dp(10), 0);
-    statusRow.setBackground(FusionTheme.surface(getResources().getDisplayMetrics().density, false, false));
+    statusRow.setBackground(
+        FusionTheme.surface(getResources().getDisplayMetrics().density, false, false));
     statusRow.setClickable(true);
     statusRow.setFocusable(true);
     statusRow.setFilterTouchesWhenObscured(true);
@@ -501,7 +544,6 @@ public final class MainActivity extends Activity implements TransportListener {
     statusSpace.setMargins(0, dp(6), 0, 0);
     page.addView(statusRow, statusSpace);
     encoderControl = new EncoderControl(this, () -> send("nav select"), this::turnEncoder);
-    encoderControl.configureGameInput(gameButtons);
     LinearLayout.LayoutParams dialSpace = new LinearLayout.LayoutParams(dp(260), dp(260));
     dialSpace.gravity = Gravity.CENTER_HORIZONTAL;
     page.addView(encoderControl, dialSpace);
@@ -511,15 +553,19 @@ public final class MainActivity extends Activity implements TransportListener {
     String[] commands = {"nav prev", "nav next", "nav esc"};
     for (int i = 0; i < labels.length; i++) {
       final String command = commands[i];
-      GameControlButton key = new GameControlButton(this);
-      key.setText(labels[i]);key.setTextColor(INK);key.setAllCaps(false);key.setFilterTouchesWhenObscured(true);
-      key.setMinHeight(dp(48));key.setPadding(dp(8),dp(4),dp(8),dp(4));
+      Button key = new Button(this);
+      key.setText(labels[i]);
+      key.setTextColor(INK);
+      key.setAllCaps(false);
+      key.setFilterTouchesWhenObscured(true);
+      key.setMinHeight(dp(48));
+      key.setPadding(dp(8), dp(4), dp(8), dp(4));
       key.setOnClickListener(v -> send(command));
-      key.configureGameInput(gameButtons,command,i<2);
       key.setTextSize(13);
       key.setTypeface(Typeface.MONOSPACE);
       key.setLetterSpacing(.12f);
-      key.setBackground(FusionTheme.surface(getResources().getDisplayMetrics().density, true, false));
+      key.setBackground(
+          FusionTheme.surface(getResources().getDisplayMetrics().density, true, false));
       LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, -1, 1);
       cell.setMargins(dp(3), dp(3), dp(3), dp(3));
       remoteKeys.addView(key, cell);
@@ -538,15 +584,22 @@ public final class MainActivity extends Activity implements TransportListener {
         .setTitle("Screen status")
         .setMessage(inputStatus() + "\n\n" + presentationStatus())
         .setNegativeButton("Close", null)
+        .setPositiveButton("Display", (d, w) -> displayOptions())
         .setNeutralButton("Screen controls", (d, w) -> controlMode())
         .show();
   }
 
   private void devicePage() {
-    connectRow(); note(detail); gap();
-    page.addView(text(store.usbName() == null ? "USB connection" : store.usbName(), 22, INK));
-    note("LILYGO T-Embed CC1101 / Plus · firmware detected at connection");
-    note("Use a USB data cable. Turn off the Bruce BLE API and stop other scripts before connecting.");
+    connectRow();
+    note(detail);
+    gap();
+    page.addView(text(linkReady() ? usb.verifiedName() : "USB connection", 22, INK));
+    note(
+        "USB mirror · T-Embed CC1101 / Plus and Cardputer-ADV. Bundled themes support the firmware"
+            + " menu view.");
+    note(
+        "Use a USB data cable. Choose Serial USB in Bruce Dev Mode if needed; stop other scripts"
+            + " before connecting.");
     action("Getting started", "Connection and controls", this::gettingStarted);
     action("Diagnostics", "Connection report and device queries", () -> openSection("Diagnostics"));
   }
@@ -564,8 +617,7 @@ public final class MainActivity extends Activity implements TransportListener {
     } catch (java.util.concurrent.RejectedExecutionException e) {
       if (liveUI())
         explain(
-            "Storage busy",
-            "Wait for pending storage work, then try again. No note was deleted.");
+            "Storage busy", "Wait for pending storage work, then try again. No note was deleted.");
       return false;
     }
   }
@@ -579,62 +631,66 @@ public final class MainActivity extends Activity implements TransportListener {
     final int generation = renderGeneration;
     final LinearLayout destination = page;
     final int requested = sessionOffset;
-    boolean accepted = notesJob(
-        () -> {
-          java.util.List<File> all = sessions.list();
-          int total = all.size(),
-              start = total == 0 ? 0 : Math.min(requested, ((total - 1) / NOTES_PAGE_SIZE) * NOTES_PAGE_SIZE),
-              end = Math.min(start + NOTES_PAGE_SIZE, total);
-          java.util.List<File> files = new ArrayList<>();
-          java.util.List<String> titles = new ArrayList<>(), dates = new ArrayList<>();
-          java.text.DateFormat dateFormat =
-              new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault());
-          for (int i = start; i < end; i++) {
-            File f = all.get(i);
-            files.add(f);
-            try {
-              JSONObject x = sessions.read(f);
-              titles.add(x.optString("title", "Saved note"));
-              dates.add(dateFormat.format(new Date(x.optLong("created"))));
-            } catch (Exception e) {
-              titles.add("Unreadable note");
-              dates.add("Record retained. Open to inspect the read error.");
-            }
-          }
-          ui.post(
-              () -> {
-                if (!liveUI() || renderGeneration != generation || page != destination) return;
-                sessionOffset = start;
-                destination.removeView(loading);
-                if (total == 0) note("No saved notes.");
-                else note((start + 1) + "–" + end + " of " + total + " saved notes");
-                for (int i = 0; i < files.size(); i++) {
-                  final File f = files.get(i);
-                  action(titles.get(i), dates.get(i), () -> openSavedNote(f));
+    boolean accepted =
+        notesJob(
+            () -> {
+              java.util.List<File> all = sessions.list();
+              int total = all.size(),
+                  start =
+                      total == 0
+                          ? 0
+                          : Math.min(requested, ((total - 1) / NOTES_PAGE_SIZE) * NOTES_PAGE_SIZE),
+                  end = Math.min(start + NOTES_PAGE_SIZE, total);
+              java.util.List<File> files = new ArrayList<>();
+              java.util.List<String> titles = new ArrayList<>(), dates = new ArrayList<>();
+              java.text.DateFormat dateFormat =
+                  new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault());
+              for (int i = start; i < end; i++) {
+                File f = all.get(i);
+                files.add(f);
+                try {
+                  JSONObject x = sessions.read(f);
+                  titles.add(x.optString("title", "Saved note"));
+                  dates.add(dateFormat.format(new Date(x.optLong("created"))));
+                } catch (Exception e) {
+                  titles.add("Unreadable note");
+                  dates.add("Record retained. Open to inspect the read error.");
                 }
-                LinearLayout controls = row();
-                if (start > 0)
-                  weighted(
-                      controls,
-                      button(
-                          "Previous",
-                          () -> {
-                            sessionOffset = Math.max(0, start - NOTES_PAGE_SIZE);
-                            render();
-                          }));
-                if (end < total)
-                  weighted(
-                      controls,
-                      button(
-                          "Next",
-                          () -> {
-                            sessionOffset = start + NOTES_PAGE_SIZE;
-                            render();
-                          }));
-                page.addView(controls);
-              });
-        });
-    if (!accepted) loading.setText("Storage busy. Reopen Saved notes to retry.");
+              }
+              ui.post(
+                  () -> {
+                    if (!liveUI() || renderGeneration != generation || page != destination) return;
+                    sessionOffset = start;
+                    destination.removeView(loading);
+                    if (total == 0) note("No saved notes.");
+                    else note((start + 1) + "–" + end + " of " + total + " saved notes");
+                    for (int i = 0; i < files.size(); i++) {
+                      final File f = files.get(i);
+                      action(titles.get(i), dates.get(i), () -> openSavedNote(f));
+                    }
+                    LinearLayout controls = row();
+                    if (start > 0)
+                      weighted(
+                          controls,
+                          button(
+                              "Previous",
+                              () -> {
+                                sessionOffset = Math.max(0, start - NOTES_PAGE_SIZE);
+                                render();
+                              }));
+                    if (end < total)
+                      weighted(
+                          controls,
+                          button(
+                              "Next",
+                              () -> {
+                                sessionOffset = start + NOTES_PAGE_SIZE;
+                                render();
+                              }));
+                    page.addView(controls);
+                  });
+            });
+    if (!accepted) loading.setText(R.string.storage_busy);
   }
 
   private boolean notesPageIsCurrent(int generation) {
@@ -643,31 +699,36 @@ public final class MainActivity extends Activity implements TransportListener {
 
   private void openSavedNote(File file) {
     final int generation = renderGeneration, request = ++noteRequestId;
-    notesJob(() -> {
-      try {
-        JSONObject data = sessions.read(file);
-        ui.post(() -> {
-          if (!notesPageIsCurrent(generation) || request != noteRequestId) return;
-          new GuardedDialogBuilder(this)
-              .setTitle(data.optString("title", "Saved note"))
-              .setMessage(data.optString("notes"))
-              .setPositiveButton("Export JSON", (d, w) -> exportNote(file))
-              .setNeutralButton("Delete", (d, w) -> confirmDeleteNote(file))
-              .setNegativeButton("Close", null)
-              .show();
+    notesJob(
+        () -> {
+          try {
+            JSONObject data = sessions.read(file);
+            ui.post(
+                () -> {
+                  if (!notesPageIsCurrent(generation) || request != noteRequestId) return;
+                  new GuardedDialogBuilder(this)
+                      .setTitle(data.optString("title", "Saved note"))
+                      .setMessage(data.optString("notes"))
+                      .setPositiveButton("Export JSON", (d, w) -> exportNote(file))
+                      .setNeutralButton("Delete", (d, w) -> confirmDeleteNote(file))
+                      .setNegativeButton("Close", null)
+                      .show();
+                });
+          } catch (Exception e) {
+            ui.post(
+                () -> {
+                  if (notesPageIsCurrent(generation) && request == noteRequestId)
+                    new GuardedDialogBuilder(this)
+                        .setTitle("Cannot read note")
+                        .setMessage(
+                            "The stored record was retained. You can close this message or delete"
+                                + " the unreadable note.")
+                        .setNeutralButton("Delete", (d, w) -> confirmDeleteNote(file))
+                        .setNegativeButton("Close", null)
+                        .show();
+                });
+          }
         });
-      } catch (Exception e) {
-        ui.post(() -> {
-          if (notesPageIsCurrent(generation) && request == noteRequestId)
-            new GuardedDialogBuilder(this)
-                .setTitle("Cannot read note")
-                .setMessage("The stored record was retained. You can close this message or delete the unreadable note.")
-                .setNeutralButton("Delete", (d, w) -> confirmDeleteNote(file))
-                .setNegativeButton("Close", null)
-                .show();
-        });
-      }
-    });
   }
 
   private void exportNote(File file) {
@@ -695,19 +756,23 @@ public final class MainActivity extends Activity implements TransportListener {
 
   private void deleteNote(File file) {
     final int generation = renderGeneration;
-    notesJob(() -> {
-      boolean deleted = false;
-      try {
-        deleted = sessions.delete(file);
-      } catch (IOException ignored) {
-      }
-      final boolean done = deleted;
-      ui.post(() -> {
-        if (!notesPageIsCurrent(generation)) return;
-        if (done) render();
-        else explain("Not deleted", "Could not remove the note. The record has been retained.");
-      });
-    });
+    notesJob(
+        () -> {
+          boolean deleted = false;
+          try {
+            deleted = sessions.delete(file);
+          } catch (IOException ignored) {
+          }
+          final boolean done = deleted;
+          ui.post(
+              () -> {
+                if (!notesPageIsCurrent(generation)) return;
+                if (done) render();
+                else
+                  explain(
+                      "Not deleted", "Could not remove the note. The record has been retained.");
+              });
+        });
   }
 
   private void diagnosticsPage() {
@@ -740,7 +805,10 @@ public final class MainActivity extends Activity implements TransportListener {
   }
 
   private void diagnostic(String c) {
-    if (usb.needsCaptureCleanup()) { explain("Stop mirror first", "Stop capture before running diagnostics."); return; }
+    if (usb.needsCaptureCleanup()) {
+      explain("Stop mirror first", "Stop capture before running diagnostics.");
+      return;
+    }
     final int session = linkToken();
     if (!requireControlLink()) return;
     new GuardedDialogBuilder(this)
@@ -764,7 +832,7 @@ public final class MainActivity extends Activity implements TransportListener {
       () -> {
         refreshPending = false;
         if (!foreground) return;
-        if (consoleText != null) setLabel(consoleText,console.snapshot());
+        if (consoleText != null) setLabel(consoleText, console.snapshot());
         updateScreenStatus();
       };
 
@@ -781,156 +849,179 @@ public final class MainActivity extends Activity implements TransportListener {
   }
 
   private void settings() {
-    final List<String> rows = new ArrayList<>(Arrays.asList(
-        "Diagnostics", "Power & restart", "Additional controls", "Help & about"));
+    final List<String> rows =
+        new ArrayList<>(
+            Arrays.asList(
+                "Mirror display",
+                "Companion content",
+                "Diagnostics",
+                "Power & restart",
+                "Additional controls",
+                "Help & about"));
+    if (usb.session.mirror.active && !usb.session.externalInterpreter) rows.add("Stop mirror");
+    if (usb.session.externalInterpreter) rows.add("Stop running script");
+    if (navigationOnly
+        && !menuDisplay
+        && usb.isReady()
+        && UsbMirrorBridge.supportsNative(usb.version(), usb.verifiedName()))
+      rows.add("Start mirror");
     if (store.usbName() != null) rows.add("Clear saved device name");
     if (sessions.hasSavedNotes()) rows.add("Saved notes");
     new GuardedDialogBuilder(this)
         .setTitle("Settings")
-        .setItems(rows.toArray(new String[0]), (d, i) -> {
-          switch (rows.get(i)) {
-            case "Diagnostics": openSection("Diagnostics"); break;
-            case "Power & restart": power(); break;
-            case "Additional controls": inputs(); break;
-            case "Help & about": help(); break;
-            case "Clear saved device name": forget(); break;
-            case "Saved notes": openSection("Saved notes"); break;
-            default: break;
-          }
-        })
-        .setNegativeButton("Close", null).show();
+        .setItems(
+            rows.toArray(new String[0]),
+            (d, i) -> {
+              switch (rows.get(i)) {
+                case "Mirror display":
+                  displayOptions();
+                  break;
+                case "Stop mirror":
+                  beginConnectFlow(FLOW_CHECK_STOP);
+                  break;
+                case "Stop running script":
+                  if (usb.stopExternalScript()) beginConnectFlow(FLOW_WAIT_SCRIPT_EXIT);
+                  break;
+                case "Start mirror":
+                  beginConnectFlow(FLOW_VERIFY);
+                  break;
+                case "Companion content":
+                  Runnable openContent =
+                      () -> startActivity(new Intent(this, CompanionActivity.class));
+                  if (usb.isOpen()) {
+                    new GuardedDialogBuilder(this)
+                        .setTitle("Leave the USB remote?")
+                        .setMessage(
+                            "Opening the card tools releases the foreground USB connection. Stop"
+                                + " the mirror on the main menu first for a confirmed capture"
+                                + " stop.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Open content", (dialog, which) -> openContent.run())
+                        .show();
+                  } else openContent.run();
+                  break;
+                case "Diagnostics":
+                  openSection("Diagnostics");
+                  break;
+                case "Power & restart":
+                  power();
+                  break;
+                case "Additional controls":
+                  inputs();
+                  break;
+                case "Help & about":
+                  help();
+                  break;
+                case "Clear saved device name":
+                  forget();
+                  break;
+                case "Saved notes":
+                  openSection("Saved notes");
+                  break;
+                default:
+                  break;
+              }
+            })
+        .setNegativeButton("Close", null)
+        .show();
   }
 
   private void gettingStarted() {
-    explain("Getting started", "1. Start Bruce and turn off its BLE API. Stop other scripts."
-        + "\n2. Connect a USB data cable. Enable OTG if your phone requires it."
-        + "\n3. Tap CONNECT and grant Android USB access. Wait for screen preparation."
-        + "\n4. Turn the ring to navigate; tap its center to select. PREV/NEXT move between items. EXIT goes back."
-        + "\n5. Tap DISCONNECT when finished."
-        + "\n\nKeep the app in the foreground. If asked to restart Bruce, restart the physical device before reconnecting.");
+    explain(
+        "Getting started",
+        "1. Start Bruce in Serial USB mode, if available, and stop other scripts.\n"
+            + "2. Connect a USB data cable. Enable OTG if your phone requires it.\n"
+            + "3. Tap CONNECT and grant Android USB access. Wait for screen preparation.\n"
+            + "4. Turn the ring to navigate; tap its center to select. PREV/NEXT move between"
+            + " items. EXIT goes back.\n"
+            + "5. Tap DISCONNECT when finished.\n\n"
+            + "Keep the app in the foreground. If asked to restart Bruce, restart the physical"
+            + " device before reconnecting.");
   }
 
   private void help() {
-    String[] rows = {"Getting started", "Themes & compatibility", "Scripts from Files",
-        "Screen status", "About Bruce Trigger", "Open-source notices", "Privacy & permissions"};
-    new GuardedDialogBuilder(this).setTitle("Help & about").setItems(rows, (d, i) -> {
-      switch (i) {
-        case 0: gettingStarted(); break;
-        case 1:
-          explain("Themes & compatibility", "Bruce firmware with compatible USB scripting · LILYGO T-Embed CC1101 / Plus · Android 8.0+ with USB host / OTG."
-              + "\n\nBruce Trigger works with custom themes, but the default theme provides smoother performance. For the most responsive experience, use Bruce's default theme."
-              + "\n\nAnimated theme GIFs show the first frame. The mirror supports drawing operations, not every firmware pixel. Other compiled games and unsupported JavaScript graphics may not appear."
-              + "\n\nUSB only. Firmware updates, remote hardware BOOT/RST, physical long-press emulation and LED telemetry are not provided. Use the physical device for those functions.");
-          break;
-        case 2: gameMirror(); break;
-        case 3: screenStatus(); break;
-        case 4:
-          explain("Bruce Trigger " + appVersion(), "Independent Android companion by TabGrinder. Inspired by using Bruce firmware on the LILYGO T-Embed CC1101."
-              + "\n\nCredit to the Bruce firmware developers and contributors, LILYGO, IncursioHack for Megalodon, and Adafruit Industries / Bodmer's TFT_eSPI for the classic font."
-              + "\n\nNot an official BruceDevices or LILYGO application. Full component notices are available under Open-source notices.");
-          break;
-        case 5: openSourceNotices(); break;
-        case 6:
-          new GuardedDialogBuilder(this)
-              .setTitle("Privacy & permissions")
-              .setMessage("USB access requires Android consent. No Internet, Bluetooth or location permission is requested. No analytics or background service is included."
-                  + "\n\nTheme images stay in memory for the current connection. Configuration and Wi-Fi credentials are not transferred."
-                  + "\n\nThe saved USB name and any existing notes remain in private app storage. Copy and export are explicit actions. Uninstalling removes this local data. A USB name is not cryptographic device authentication."
-                  + "\n\nFor full details about data handling, storage, retention and deletion, read the Privacy Policy.")
-              .setPositiveButton("View Privacy Policy", (dialog, which) -> {
-                Uri policy = Uri.parse("https://brucetriggerprivacypolicy.blogspot.com/");
-                Intent browser = new Intent(Intent.ACTION_VIEW, policy);
-                try {
-                  startActivity(browser);
-                } catch (ActivityNotFoundException e) {
-                  explain("Privacy Policy", "Open this address in your browser:\n" + policy);
-                }
-              })
-              .setNegativeButton("Close", null)
-              .show();
-          break;
-        default: break;
-      }
-    }).setNegativeButton("Close", null).show();
+    String[] topics = {
+      "Getting started", "Display and compatibility", "About", "Open-source notices", "Privacy"
+    };
+    new GuardedDialogBuilder(this)
+        .setTitle("Help & about")
+        .setItems(
+            topics,
+            (dialog, index) -> {
+              switch (index) {
+                case 0:
+                  gettingStarted();
+                  break;
+                case 1:
+                  explain(
+                      topics[index],
+                      "The menu view reads the selected item from Bruce and shows matching theme"
+                          + " artwork. Native drawing is available on supported builds using the"
+                          + " default theme. Install board-specific content under Settings →"
+                          + " Companion content. Play games and type in Pocket Buffer on the board."
+                          + " Crisp mode enlarges source pixels at whole-number scales.");
+                  break;
+                case 2:
+                  explain(
+                      "Bruce Trigger " + appVersion() + " Companion Edition",
+                      "An independent USB companion by TabGrinder for devices running Bruce. With"
+                          + " thanks to the Bruce, LILYGO and M5Stack communities. Corresponding"
+                          + " source and license notices are available at"
+                          + " github.com/TabGrinder/bruce-trigger.");
+                  break;
+                case 3:
+                  new GuardedDialogBuilder(this)
+                      .setTitle("Open-source notices")
+                      .setItems(
+                          new String[] {
+                            "Project license (AGPLv3)",
+                            "Original MIT notice",
+                            "Font and display notices"
+                          },
+                          (notice, choice) -> showLicense(choice))
+                      .setNegativeButton("Close", null)
+                      .show();
+                  break;
+                case 4:
+                  explain(
+                      topics[index],
+                      "USB access is granted per device. The app uses no network, Bluetooth or"
+                          + " location permission. Device names, display preferences and any"
+                          + " existing saved notes stay on this phone. You choose when to copy a"
+                          + " report or export a note.");
+                  break;
+              }
+            })
+        .setNegativeButton("Close", null)
+        .show();
   }
 
-  private void openSourceNotices() {
-    try (InputStream in = getResources().openRawResource(
-        getResources().getIdentifier("glcd_license", "raw", getPackageName()))) {
+  private void showLicense(int choice) {
+    try (InputStream in =
+        choice == 2
+            ? getResources().openRawResource(R.raw.glcd_license)
+            : getAssets().open(choice == 0 ? "LICENSE" : "LICENSE-MIT.txt")) {
       ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-      byte[] buffer = new byte[2048]; int count;
-      while ((count = in.read(buffer)) != -1 && bytes.size() < 16384) bytes.write(buffer, 0, count);
+      byte[] buffer = new byte[2048];
+      int count;
+      while ((count = in.read(buffer)) != -1) {
+        if (bytes.size() + count > 65536) throw new IOException("Notice exceeds resource bound");
+        bytes.write(buffer, 0, count);
+      }
       explain("Open-source notices", new String(bytes.toByteArray(), StandardCharsets.UTF_8));
     } catch (IOException | RuntimeException e) {
-      explain("Open-source notices", "The complete third-party notices and licenses accompany the source distribution.");
+      explain(
+          "Open-source notices",
+          "The complete third-party notices and licenses accompany the source distribution.");
     }
-  }
-
-  private void gameMirror() {
-    explain("Scripts from Files", "Open Files on the mirrored Bruce screen, choose a .js or .bjs file and select JS Script Run. The app prepares the selected file with a temporary graphics bridge. Megalodon is available from Others as an explicitly separate RAM adaptation: PREV/NEXT move, SELECT pauses, EXIT returns. The bridge does not rewrite firmware or the selected source. EXIT sends the script's normal back key. Unsupported drawing operations are reported explicitly.");
-  }
-
-  private boolean prepareFilesGame(String path) {
-    // Stock loopSD ignores interpreter_state. A serial RAM script cannot run
-    // there, even after File Info has closed. Only the main loop starts it.
-    if (!filesRootVerified) return false;
-    try(InputStream in=getResources().openRawResource(getResources().getIdentifier(pendingMegalodon?"megalodon":"files_bridge","raw",getPackageName()))) {
-      ByteArrayOutputStream bytes=new ByteArrayOutputStream();byte[] buffer=new byte[2048];int n;
-      while((n=in.read(buffer))!=-1){if(bytes.size()+n>16000)throw new IOException("Files bridge too large");bytes.write(buffer,0,n);}
-      String template=new String(bytes.toByteArray(),StandardCharsets.US_ASCII);
-      if(pendingMegalodon)MegalodonScript.source(template,"0000000000000000",usb.session.mirror.active);
-      else FilesGameScript.source(template,"0000000000000000",path);
-      gameReturnToNative=usb.session.mirror.active && !menuMode && !nativeFromTheme
-          && usb.session.mirror.themes.mappingSnapshot().isEmpty();
-      pendingGameTemplate=template;pendingFilesPath=path;menuMode=false;menuSnapshot=null;ui.removeCallbacks(menuTick);
-      beginConnectFlow(usb.session.mirror.active?FLOW_STOP_FOR_GAME:FLOW_START_GAME);return true;
-    }catch(IOException|IllegalArgumentException|android.content.res.Resources.NotFoundException e){
-      explain("Files bridge unavailable","The bundled Files bridge could not be verified. The file was not executed.");return false;
-    }
-  }
-
-  private boolean presentGameFrames(long limit) {
-    List<byte[]> frame;
-    while(usb.session.game.screen.deliveredFrames<limit && (frame=usb.session.game.screen.takeFrame())!=null) {
-      if(!mirror.applyGameFrame(frame)) {
-        String rejection="Game drawing rejected: "+mirror.lastRejection();
-        usb.session.block(rejection+". Control stopped; no replay.");closeLinks(rejection);return false;
-      }
-    }
-    return true;
-  }
-
-  private void advanceGame() {
-    cancelGameRefresh();
-    if(!gamePresentation || !foreground || isDestroyed() || !usb.isReady())return;
-    if(!presentGameFrames(Long.MAX_VALUE))return;
-    if(usb.session.game.ended() && usb.commandIdle()) {
-      cancelGameInputs();String outcome=usb.session.game.outcome;gamePresentation=false;gameNativePresentation=false;
-      boolean restoreNative=gameReturnToNative;gameReturnToNative=false;
-      if(usb.session.game.captureHandover && !usb.session.game.captureStopped) {
-        usb.session.block("Native capture handover was not confirmed. No script was started or replayed.");
-        closeLinks("Native capture handover failed");
-        if(liveUI())explain("Script mirror",outcome+". Restart Bruce before reconnecting.");
-        return;
-      }
-      if(restoreNative) {
-        menuMode=false;menuRequired=false;menuSnapshot=null;nativeFromTheme=false;
-        deviceScreenControl=false;mirror.clearScreen();decoder.reset();mirrorStream.reset();
-        beginConnectFlow(FLOW_RESUME_NATIVE);
-      } else startMenuView();
-      if(!outcome.equals("Game exited") && !outcome.equals("Game stopped") && liveUI())explain("Script mirror",outcome);
-      return;
-    }
-    updateScreenStatus();
-    // Input cooldown can delay menu return; it must not schedule a permanent render poll.
-    if (usb.session.game.ended()) scheduleGameRefresh(50);
   }
 
   private void forget() {
     new GuardedDialogBuilder(this)
         .setTitle("Clear saved device name?")
         .setMessage(
-            "Disconnect and remove the USB name saved on this phone. This does not reset the LILYGO or revoke Android USB access. Saved notes remain.")
+            "Disconnect and remove the USB name saved on this phone. This does not reset the device"
+                + " or revoke Android USB access. Saved notes remain.")
         .setNegativeButton("Cancel", null)
         .setPositiveButton(
             "Clear name",
@@ -947,14 +1038,20 @@ public final class MainActivity extends Activity implements TransportListener {
 
   private void inputs() {
     String[] options = {"Up", "Down", "Previous page", "Next page"};
-    new GuardedDialogBuilder(this).setTitle("Additional controls")
-        .setItems(options, (d, i) -> send(new String[] {
-            "nav up", "nav down", "nav prevpage", "nav nextpage"}[i]))
-        .setNegativeButton("Close", null).show();
+    new GuardedDialogBuilder(this)
+        .setTitle("Additional controls")
+        .setItems(
+            options,
+            (d, i) -> send(new String[] {"nav up", "nav down", "nav prevpage", "nav nextpage"}[i]))
+        .setNegativeButton("Close", null)
+        .show();
   }
 
   private void power() {
-    if (usb.needsCaptureCleanup()) { explain("Stop mirror first", "Stop capture before power actions."); return; }
+    if (usb.needsCaptureCleanup()) {
+      explain("Stop mirror first", "Stop capture before power actions.");
+      return;
+    }
     final int session = linkToken();
     new GuardedDialogBuilder(this)
         .setTitle("Power & restart")
@@ -981,54 +1078,23 @@ public final class MainActivity extends Activity implements TransportListener {
         .show();
   }
 
-  private boolean gameInputMode() {
-    return foreground && resumed && connectStep==FLOW_IDLE && gamePresentation
-        && usb!=null && usb.isReady() && usb.session.game.active
-        && !usb.session.game.nativeUi && !usb.session.game.awaitingExit() && gameInputReady();
-  }
-
-  private boolean queueGameInput(String command, boolean repeat) {
-    if(!gameInputMode())return false;
-    boolean accepted=gameInputs.offer(command,repeat,usb.session.game.inputScope(),SystemClock.elapsedRealtime());
-    if(accepted)drainGameInput();
-    return accepted;
-  }
-
-  private void drainGameInput() {
-    ui.removeCallbacks(gameInputTick);
-    if(gameInputs.size()==0)return;
-    if(!gameInputMode()){gameInputs.clear();return;}
-    long now=SystemClock.elapsedRealtime();
-    String command=gameInputs.peek(usb.session.game.inputScope(),now);
-    if(command!=null && linkIdle() && linkCommand(command)) {
-      gameInputs.submitted(now);lastNavigationRequestAt=now;
-    }
-    if(gameInputs.size()>0)ui.postDelayed(gameInputTick,10);
-  }
-
-  private void cancelGameInputs(){ui.removeCallbacks(gameInputTick);gameInputs.clear();}
-
   private void cancelUserInput() {
     // Activity-level filtering runs before child touch filters. Cancel both
     // widget callbacks and not-yet-written commands when an input is obscured.
     if (root != null) root.cancelPendingInputEvents();
-    cancelGameInputs();
     if (usb != null) usb.cancelQueuedInput();
   }
 
-  @Override public void onWindowFocusChanged(boolean focused) {
-    if(!focused)cancelUserInput();
+  @Override
+  public void onWindowFocusChanged(boolean focused) {
+    if (!focused) cancelUserInput();
     super.onWindowFocusChanged(focused);
   }
 
   private boolean turnEncoder(int direction) {
-    if(gameInputMode())return queueGameInput(direction>0?"nav next":"nav prev",false);
     if (!resumed || !foreground || connectStep != FLOW_IDLE || !linkIdle()) return false;
-    if(gamePresentation && (!usb.session.game.active || usb.session.game.awaitingExit()
-        || !gameInputReady()))return false;
-    if(menuMode && menuSnapshot==null && !deviceScreenControl)return false;
-    boolean accepted = linkCommand(direction > 0 ? "nav next" : "nav prev");
-    if (accepted) lastNavigationRequestAt = SystemClock.elapsedRealtime();
+    boolean accepted = usb.command(direction > 0 ? "nav next" : "nav prev");
+    if (accepted) navigationSent();
     return accepted;
   }
 
@@ -1039,18 +1105,19 @@ public final class MainActivity extends Activity implements TransportListener {
   }
 
   private void controlMode() {
-    if(gamePresentation) { gameMirror();return; }
-    if(menuMode && screenUsable() && !deviceScreenControl) {
-      explain("Theme menu", "Only the main menu uses reported selection and original theme images. SELECT prepares native capture, verifies the same selection, then enters once. Submenus use the real draw stream. Back returns to this view without downloading the theme again. JS files use the Files graphics bridge; native unlogged graphics remain unsupported.");return;
-    }
     if (screenUsable() && !deviceScreenControl) {
-      explain("Screen control", "Use the ring, EXIT and SELECT with the received screen. Rendering is approximate; a CLI reply alone does not confirm a screen change."); return;
+      explain(
+          "Screen control",
+          "Use the ring, EXIT and SELECT with the received screen. Rendering is approximate; a CLI"
+              + " reply alone does not confirm a screen change.");
+      return;
     }
     if (deviceScreenControl) {
       new GuardedDialogBuilder(this)
           .setTitle("Device-screen control")
           .setMessage(
-              "SELECT is allowed using the physical device screen, even when the USB mirror is unavailable or incomplete.")
+              "SELECT is allowed using the physical device screen, even when the USB mirror is"
+                  + " unavailable or incomplete.")
           .setNegativeButton("Close", null)
           .setPositiveButton(
               "Disable",
@@ -1068,9 +1135,9 @@ public final class MainActivity extends Activity implements TransportListener {
         new GuardedDialogBuilder(this)
             .setTitle("Use the device screen?")
             .setMessage(
-                "A usable mirrored screen is not available. Keep the physical device screen in view while using SELECT."
-                    + " Enable controls, then tap SELECT to choose an item. This mode ends when the"
-                    + " connection closes.")
+                "A usable mirrored screen is not available. Keep the physical device screen in view"
+                    + " while using SELECT. Enable controls, then tap SELECT to choose an item."
+                    + " This mode ends when the connection closes.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton(
                 "Enable controls",
@@ -1087,49 +1154,26 @@ public final class MainActivity extends Activity implements TransportListener {
     if (!resumed || !foreground || connectStep != FLOW_IDLE) {
       return;
     }
-    if (GameInputQueue.supports(c) && gameInputMode()) { queueGameInput(c,false); return; }
     if (c.startsWith("nav ") && !requireControlLink()) return;
     if (c.startsWith("nav ") && !linkIdle()) {
       updateScreenStatus();
       return;
     }
-    if(gamePresentation && (!usb.session.game.active || usb.session.game.awaitingExit()
-        || !c.equals("nav esc") && !gameInputReady()))return;
-    // Back/Exit must remain available when a game suppresses menu snapshots.
-    if(c.startsWith("nav ") && !c.equals("nav esc") && menuMode
-        && menuSnapshot==null && !deviceScreenControl)return;
     if ((c.equals("reboot") || c.equals("sleep") || c.equals("poweroff")) && !linkIdle()) {
       explain("Action blocked", "Wait for the command queue to become idle, then confirm again.");
       return;
-    }
-    if(c.equals("nav select") && menuMode && !deviceScreenControl && screenUsable()) {
-      pendingRootSelection=menuSnapshot;menuMode=false;menuSnapshot=null;
-      ui.removeCallbacks(menuTick);nativeFromTheme=true;nativeEntrySeen=false;themeSelectSent=false;
-      rootCaptureKey=returnImageKey=null;menuProblem="";
-      warmRootSelection=usb.session.mirror.active && !usb.session.mirror.busy()
-          && mirrorStream.hasGeometry() && !mirrorStream.broken();
-      if(warmRootSelection) {
-        byte[] panel=mirrorStream.prepareNativeEntry();
-        mirror.reset();mirror.apply(panel);
-      } else {decoder.reset();mirrorStream.reset();mirror.reset();}
-      openingAt=SystemClock.elapsedRealtime();beginConnectFlow(FLOW_PREPARE_SELECTION);return;
-    }
-    if(c.equals("nav select") && !navigationOnly && !gamePresentation && !menuMode
-        && !usb.session.externalInterpreter && (usb.session.files.menuVisible || usb.session.files.observed
-        || usb.session.files.nativeGameMenuVisible)) {
-      pendingFilesPath=null;filesRootVerified=false;filesExitCommands=filesExitRetries=0;filesExitUnconfirmed=false;
-      usb.session.files.queries++;usb.session.files.mark("Checking SELECT action");
-      beginConnectFlow(FLOW_FILES_CHECK);return;
     }
     if (c.equals("nav select") && !deviceScreenControl && !screenUsable()) {
       controlMode();
       return;
     }
-    if (!linkCommand(c)) {
+    if (!usb.command(c)) {
       appendConsole("Not sent. Check the device connection.");
-      if(inputText!=null){inputText.setText("Not sent · check the connection");inputText.setVisibility(View.VISIBLE);}
-    }
-    else if (c.startsWith("nav ")) lastNavigationRequestAt = SystemClock.elapsedRealtime();
+      if (inputText != null) {
+        inputText.setText(R.string.command_not_sent);
+        inputText.setVisibility(View.VISIBLE);
+      }
+    } else if (c.startsWith("nav ")) navigationSent();
   }
 
   private boolean requireSession(int session) {
@@ -1142,347 +1186,435 @@ public final class MainActivity extends Activity implements TransportListener {
     return false;
   }
 
-  private void cancelConnect() { connectStep = FLOW_IDLE; pendingRootSelection=null; pendingGameTemplate=null; pendingFilesPath=null; pendingMegalodon=false; filesRootVerified=false; ui.removeCallbacks(connectTick); }
-
-  private boolean filesReadOnlyFlow() { return connectStep>=FLOW_FILES_CHECK && connectStep<=FLOW_FILES_ROOT_WAIT; }
-
-  private void stopFilesPreparation(String reason) {
-    usb.session.files.abort(reason);cancelConnect();updateScreenStatus();
-    if(liveUI())explain("Script not started",reason+". USB is still connected. Use EXIT to return, then select the file again.");
-  }
-
-  private boolean leaveFilesLevel() {
-    // Stock File Info polls at 100 ms, but input flags can expire after 75 ms.
-    // Only this read-only traversal may repeat ESC, after a fresh menu query.
-    // Game inputs, SELECT and executable uploads are never replayed here.
-    boolean retry=filesExitUnconfirmed;
-    if(retry && filesExitRetries>=2) {stopFilesPreparation("Bruce did not leave this Files screen after three bounded EXIT attempts");return false;}
-    if(!retry && filesExitCommands>=filesExitLimit) {stopFilesPreparation("Main menu was not reached within the selected path depth");return false;}
-    long revision=usb.session.files.clears;
-    if(!usb.command("nav esc"))return false;
-    if(retry)filesExitRetries++;else{filesExitCommands++;filesExitRetries=0;}
-    filesRevision=revision;filesEscapeAt=SystemClock.elapsedRealtime();connectStep=FLOW_FILE_RETURN;
-    usb.session.files.mark("Leaving Files level "+filesExitCommands+"; EXIT attempt "+(filesExitRetries+1)+"; waiting for redraw");
-    return true;
+  private void cancelConnect() {
+    connectStep = FLOW_IDLE;
+    ui.removeCallbacks(connectTick);
   }
 
   private void connectUsb() {
-    if (!resumed || !foreground || connectStep != FLOW_IDLE || usb.isClosing() || usb.captureDraining()) return;
-    if (usb.session.mirror.active || menuMode || usb.session.game.engaged() || navigationOnly) {
-      navigationOnly=false;closeLinks("Disconnected by user");return;
+    if (!resumed
+        || !foreground
+        || connectStep != FLOW_IDLE
+        || usb.isClosing()
+        || usb.captureDraining()) return;
+    if (usb.session.mirror.active || navigationOnly) {
+      navigationOnly = false;
+      closeLinks("Disconnected by user");
+      return;
     }
     if (usb.session.stage == UsbSerialSession.Stage.BLOCKED) {
       closeLinks("Reconnect requested after blocked session");
-      explain("Restart Bruce first", "The previous capture state is unknown. Restart Bruce, then tap CONNECT.");
+      explain(
+          "Restart Bruce first",
+          "The previous capture state is unknown. Restart Bruce, then tap CONNECT.");
       return;
     }
-    if (usb.isReady()) { beginConnectFlow(FLOW_VERIFY); return; }
-    if (usb.isOpen()) { beginConnectFlow(FLOW_CONNECT); return; }
-    if (!usb.supported()) { explain("USB host unavailable", "This phone does not report USB host/OTG support."); return; }
-    List<UsbDevice> candidates = new ArrayList<>();
-    for(UsbDevice d:usb.devices()) if(UsbProfile.find(d)!=null) candidates.add(d);
-    if(candidates.isEmpty()) {
-      explain("Connect your Bruce device", "Use a USB-C data cable, power on Bruce and enable phone OTG if needed. This build supports native Espressif CDC (303A:1001).");return;
+    if (usb.isReady()) {
+      closeLinks("Disconnected by user");
+      return;
     }
-    if(candidates.size()==1) { openAndMirror(candidates.get(0));return; }
-    String[] names=new String[candidates.size()];
-    for(int i=0;i<names.length;i++) names[i]="Bruce USB · "+UsbProfile.id(candidates.get(i))+" · "+(i+1);
-    new GuardedDialogBuilder(this).setTitle("Choose USB device")
-        .setItems(names,(d,i)->openAndMirror(candidates.get(i))).setNegativeButton("Cancel",null).show();
+    if (usb.isOpen()) {
+      beginConnectFlow(FLOW_CONNECT);
+      return;
+    }
+    if (!usb.supported()) {
+      explain("USB host unavailable", "This phone does not report USB host/OTG support.");
+      return;
+    }
+    // Capture validated descriptors once. Android USB getters can become
+    // unavailable when a peripheral detaches while this picker is prepared.
+    // UsbController.connect() independently revalidates permission and presence.
+    List<UsbDevice> candidates = new ArrayList<>();
+    List<String> labels = new ArrayList<>();
+    for (UsbDevice d : usb.devices()) {
+      UsbProfile profile = UsbProfile.find(d);
+      if (profile == null) continue;
+      candidates.add(d);
+      labels.add("Bruce USB · " + profile.usbId + " · " + profile.kind);
+    }
+    if (candidates.isEmpty()) {
+      explain(
+          "USB device not detected as supported",
+          "Use a USB-C data cable, enable phone OTG and select Serial USB in Bruce if"
+              + " available.\n\n"
+              + "Bruce Trigger requires Espressif native USB CDC. USB-UART adapters are"
+              + " unsupported.\n\n"
+              + UsbDiagnostics.report(usb.devices()));
+      return;
+    }
+    if (candidates.size() == 1) {
+      openAndMirror(candidates.get(0));
+      return;
+    }
+    String[] names = labels.toArray(new String[0]);
+    new GuardedDialogBuilder(this)
+        .setTitle("Choose USB device")
+        .setItems(names, (d, i) -> openAndMirror(candidates.get(i)))
+        .setNegativeButton("Cancel", null)
+        .show();
   }
 
   private void openAndMirror(UsbDevice device) {
-    menuRequired=false;navigationOnly=false;
-    if(!resumed || !foreground || connectStep != FLOW_IDLE || usb.needsCaptureCleanup())return;
-    mirror.clearImages();mirror.reset();mirrorStream.reset();decoder.reset();
-    screenPackets=geometryPackets=malformed=0;lastNotification=lastNavigationRequestAt=0;
+    if (!resumed || !foreground || connectStep != FLOW_IDLE || usb.needsCaptureCleanup()) return;
+    menuDisplay = navigationOnly = false;
+    lastMenuReport = "None";
+    seenMenu = nextMenuPoll = nextThemePoll = lastMenuReplyAt = seenTheme = 0;
+    checkedManifest = displayedMenuSignature = null;
+    mirror.reset();
+    mirrorStream.reset();
+    decoder.reset();
+    interpreterStartConfirmed = false;
+    screenPackets = geometryPackets = malformed = 0;
+    lastNotification = lastNavigationRequestAt = 0;
     usb.connect(device);
-    if(usb.hasPendingConnection()) beginConnectFlow(FLOW_CONNECT);
+    if (usb.hasPendingConnection()) beginConnectFlow(FLOW_CONNECT);
   }
 
   private void beginConnectFlow(int step) {
-    connectStep=step; connectToken=usb.sessionToken();
-    connectDeadline=SystemClock.elapsedRealtime()+(step>=FLOW_PREPARE_SELECTION?15000:120000);
-    ui.removeCallbacks(connectTick); ui.post(connectTick);
+    connectStep = step;
+    connectToken = usb.sessionToken();
+    connectDeadline = SystemClock.elapsedRealtime() + (step == FLOW_CONNECT ? 90000 : 18000);
+    ui.removeCallbacks(connectTick);
+    ui.post(connectTick);
     updateScreenStatus();
   }
 
   private void advanceConnect() {
     ui.removeCallbacks(connectTick);
-    if(connectStep == FLOW_IDLE)return;
-    if(!foreground || isDestroyed() || usb.sessionToken()!=connectToken) { cancelConnect();updateScreenStatus();return; }
-    if(SystemClock.elapsedRealtime()>=connectDeadline && usb.session.stage==UsbSerialSession.Stage.OPEN
-        && filesReadOnlyFlow()) {
-      // Nothing executable has been sent in this read-only phase. Keep the
-      // verified link and native mirror available so EXIT can leave File Info.
-      String reason=connectStep>=FLOW_FILE_RETURN?"Return to the main menu was not confirmed":"Selected file metadata was incomplete";
-      stopFilesPreparation(reason);
+    if (connectStep == FLOW_IDLE) return;
+    if (!foreground || isDestroyed() || usb.sessionToken() != connectToken) {
+      cancelConnect();
+      updateScreenStatus();
       return;
     }
-    if(usb.session.stage==UsbSerialSession.Stage.BLOCKED || SystemClock.elapsedRealtime()>=connectDeadline) {
-      String reason=usb.session.stage==UsbSerialSession.Stage.BLOCKED?usb.inputState()
-          :"Connection setup timed out. Restart Bruce, then reconnect. No replay.";
-      cancelConnect(); usb.closeSafely(reason); updateScreenStatus();
-      if(liveUI())explain("Connection stopped",reason);return;
+    if (SystemClock.elapsedRealtime() >= connectDeadline
+        && usb.session.stage == UsbSerialSession.Stage.OPEN
+        && (connectStep == FLOW_INITIAL_MENU || connectStep == FLOW_INITIAL_MENU_WAIT)) {
+      navigationOnly = true;
+      cancelConnect();
+      if (liveUI())
+        explain(
+            "Main menu not confirmed",
+            "USB navigation remains connected. Return Bruce to its main menu, then choose Settings"
+                + " → Start mirror. No interpreter was uploaded.");
+      updateScreenStatus();
+      return;
     }
-    if((connectStep == FLOW_CHECK_ROOT || connectStep == FLOW_WAIT_ROOT) && usb.session.externalInterpreter) {
-      menuRequired=false;returnImageKey=null;cancelConnect();updateScreenStatus();return;
+    if (usb.session.stage == UsbSerialSession.Stage.BLOCKED
+        || SystemClock.elapsedRealtime() >= connectDeadline) {
+      String reason =
+          usb.session.stage == UsbSerialSession.Stage.BLOCKED
+              ? usb.inputState()
+              : "Connection setup timed out. Restart Bruce, then reconnect. No replay.";
+      cancelConnect();
+      usb.closeSafely(reason);
+      updateScreenStatus();
+      if (liveUI()) explain("Connection stopped", reason);
+      return;
     }
     // Android's permission dialog may pause this Activity. Resume the same explicit
     // request after it closes; never send commands while the app is in the background.
-    if(resumed) {
-      if(connectStep == FLOW_CONNECT && usb.isOpen() && usb.session.idle(SystemClock.elapsedRealtime())) {
-        if(usb.command("info"))connectStep = FLOW_VERIFY;
-      } else if(connectStep == FLOW_VERIFY && usb.commandIdle()) {
-        if(usb.interpreterRecoveryRequired() || usb.session.externalInterpreter) {
+    if (resumed) {
+      if (connectStep == FLOW_CONNECT
+          && usb.isOpen()
+          && usb.session.idle(SystemClock.elapsedRealtime())) {
+        if (usb.command("info")) connectStep = FLOW_VERIFY;
+      } else if (connectStep == FLOW_VERIFY && usb.commandIdle()) {
+        if (usb.session.externalInterpreter) {
           cancelConnect();
-          new GuardedDialogBuilder(this).setTitle("Previous script not confirmed stopped")
-              .setMessage("Restart Bruce before reconnecting. The app will not upload another script over a potentially running interpreter. If you already restarted Bruce, confirm below.")
-              .setNegativeButton("Cancel",null)
-              .setPositiveButton("Bruce restarted",(d,w)->{
-                usb.disconnect("User confirmed Bruce restart");usb.confirmInterpreterRestart();connectUsb();
-              }).show();
-          updateScreenStatus();return;
+          navigationOnly = true;
+          explain(
+              "JavaScript is running",
+              "Exit the script on Bruce or choose Settings → Stop running script. Return to the"
+                  + " main menu to start the mirror.");
+          updateScreenStatus();
+          return;
         }
-        if(!UsbMirrorBridge.supports(usb.version(),usb.verifiedName())) {
-          cancelConnect();explain("Unsupported device identity",
-              "This USB graphics bridge is limited to LILYGO T-Embed CC1101 / Plus with an identifiable Bruce firmware. Firmware release numbers are not restricted.");
-          updateScreenStatus();return;
+        if (!FirmwareCompatibility.supportsNavigationIdentity(usb.version(), usb.verifiedName())) {
+          cancelConnect();
+          usb.disconnect("Unknown Bruce identity");
+          explain(
+              "Device not supported",
+              "Bruce identity did not match a supported device profile. No controls or scripts were"
+                  + " started.");
+          updateScreenStatus();
+          return;
         }
-        if(usb.probeCapabilities())connectStep = FLOW_PROBE;
-      } else if(connectStep == FLOW_PROBE && usb.commandIdle() && usb.session.mirror.probeFinished) {
+        if (!UsbMirrorBridge.supportsNative(usb.version(), usb.verifiedName())
+            && !FirmwareCompatibility.menuRequired(usb.version(), usb.verifiedName())) {
+          navigationOnly = true;
+          cancelConnect();
+          explain(
+              "Navigation-only device",
+              "Bruce "
+                  + usb.version()
+                  + " on "
+                  + usb.verifiedName()
+                  + " was identified. Use the physical screen for PREV/NEXT/EXIT; SELECT requires"
+                  + " confirming device-screen control first. Use the physical display with this"
+                  + " board.");
+          updateScreenStatus();
+          return;
+        }
+        connectStep = FLOW_THEME;
+      } else if (connectStep == FLOW_THEME && usb.menuQueryReady()) {
+        seenTheme = usb.session.themeReplies;
+        if (usb.queryTheme(false)) connectStep = FLOW_THEME_WAIT;
+      } else if (connectStep == FLOW_THEME_WAIT && usb.session.themeReplies != seenTheme) {
+        if (FirmwareCompatibility.useMenuDisplay(
+            usb.version(), usb.verifiedName(), usb.session.themePath)) {
+          navigationOnly = menuDisplay = true;
+          cancelConnect();
+          nextThemePoll = SystemClock.elapsedRealtime() + 8000;
+          mirror.showMenu(null, null, null, "Reading firmware menu…");
+          refreshMenu();
+          updateScreenStatus();
+          return;
+        }
+        if (usb.interpreterRecoveryRequired()) {
+          navigationOnly = true;
+          cancelConnect();
+          final int recoveryToken = usb.sessionToken();
+          new GuardedDialogBuilder(this)
+              .setTitle("Previous script not confirmed stopped")
+              .setMessage(
+                  "Restart Bruce before reconnecting. The app will not upload another script over a"
+                      + " potentially running interpreter. If you already restarted Bruce, confirm"
+                      + " below.")
+              .setNegativeButton("Cancel", null)
+              .setPositiveButton(
+                  "Bruce restarted",
+                  (d, w) -> {
+                    if (!requireSession(recoveryToken)) return;
+                    usb.disconnect("User confirmed Bruce restart");
+                    usb.confirmInterpreterRestart();
+                    connectUsb();
+                  })
+              .show();
+          updateScreenStatus();
+          return;
+        }
+        connectStep = FLOW_INITIAL_MENU;
+      } else if (connectStep == FLOW_WAIT_SCRIPT_EXIT
+          && usb.commandIdle()
+          && !usb.session.externalInterpreter) {
+        if (usb.session.mirror.active) {
+          cancelConnect();
+          updateScreenStatus();
+          return;
+        }
+        beginConnectFlow(FLOW_VERIFY);
+        return;
+      } else if (connectStep == FLOW_INITIAL_MENU && usb.menuQueryReady()) {
+        selectionQuerySeen = usb.session.menuReplies;
+        if (usb.queryMenu()) connectStep = FLOW_INITIAL_MENU_WAIT;
+      } else if (connectStep == FLOW_INITIAL_MENU_WAIT
+          && usb.commandIdle()
+          && usb.session.menuReplies != selectionQuerySeen) {
+        if (!RemoteMenu.isRoot(usb.session.menuJson) || usb.session.externalInterpreter) {
+          navigationOnly = true;
+          cancelConnect();
+          if (liveUI())
+            explain(
+                "Return to the main menu",
+                "USB navigation remains available. Leave Files, dialogs and running tools, then"
+                    + " choose Settings → Start mirror. The app has not uploaded an interpreter"
+                    + " script.");
+          updateScreenStatus();
+          return;
+        }
+        if (!interpreterStartConfirmed) {
+          final int token = usb.sessionToken();
+          navigationOnly = true;
+          cancelConnect();
+          new GuardedDialogBuilder(this)
+              .setTitle("Prepare the mirror")
+              .setMessage(
+                  "Keep Bruce on its main menu with no other script running. The firmware cannot"
+                      + " report whether a script was already running before USB connected."
+                      + " Preparing the mirror briefly opens its JavaScript interpreter.")
+              .setNegativeButton("Navigation only", null)
+              .setPositiveButton(
+                  "Start mirror",
+                  (d, w) -> {
+                    if (requireSession(token)) {
+                      interpreterStartConfirmed = true;
+                      beginConnectFlow(FLOW_INITIAL_MENU);
+                    }
+                  })
+              .show();
+          updateScreenStatus();
+          return;
+        }
+        if (usb.observedNativeCapture()) {
+          if (usb.stopObservedCapture(usb.session.menuJson)) connectStep = FLOW_ORPHAN_STOP;
+          else connectStep = FLOW_INITIAL_MENU;
+          ui.postDelayed(connectTick, 50);
+          updateScreenStatus();
+          return;
+        }
+        if (usb.session.mirror.probeFinished) connectStep = FLOW_PROBE;
+        else if (usb.probeCapabilities()) connectStep = FLOW_PROBE;
+      } else if (connectStep == FLOW_ORPHAN_STOP
+          && usb.commandIdle()
+          && !usb.session.mirror.busy()
+          && !usb.observedNativeCapture()) {
+        beginConnectFlow(FLOW_INITIAL_MENU);
+        return;
+      } else if (connectStep == FLOW_PROBE
+          && usb.commandIdle()
+          && !usb.session.mirror.probeFinished) {
+        usb.probeCapabilities();
+      } else if (connectStep == FLOW_PROBE
+          && usb.commandIdle()
+          && usb.session.mirror.probeFinished) {
         if (!usb.session.mirror.probeMirrorReady) {
           navigationOnly = true;
           cancelConnect();
-          if(liveUI())explain("Navigation-only connection",
-              "Bruce was identified, but the USB JavaScript bridge did not report the functions needed for screen mirroring. Navigation remains available using the physical device screen. No capture was started.");
-          updateScreenStatus();return;
-        }
-        if (usb.session.mirror.probeThemeReady) {
-          if(usb.syncTheme())connectStep = FLOW_THEME;
-        } else {
-          // A firmware may support display capture even without the storage API.
-          decoder.reset();mirrorStream.reset();mirror.reset();
-          screenPackets=geometryPackets=malformed=0;lastNavigationRequestAt=0;
-          if(usb.mirror(true)){mirrorRequested=true;deviceScreenControl=false;connectStep=FLOW_NATIVE;}
-        }
-      } else if(connectStep == FLOW_THEME && usb.commandIdle() && usb.session.mirror.themes.finished()) {
-        mirror.loadImages(usb.session.mirror.themes.snapshot());
-        if(menuRequired || !usb.session.mirror.themes.mappingSnapshot().isEmpty()) { startMenuView();return; }
-        decoder.reset();mirrorStream.reset();mirror.reset();
-        screenPackets=geometryPackets=malformed=0;lastNavigationRequestAt=0;
-        if(usb.mirror(true)) { mirrorRequested=true;deviceScreenControl=false;connectStep = FLOW_NATIVE; }
-      } else if(connectStep == FLOW_NATIVE && usb.session.mirror.active && !usb.session.mirror.busy()) {
-        if(menuRequired) {beginConnectFlow(FLOW_CHECK_ROOT);return;}
-        cancelConnect();updateScreenStatus();return;
-      } else if(connectStep == FLOW_RESUME_NATIVE && usb.commandIdle() && usb.session.game.ended()
-          && !usb.session.externalInterpreter && !usb.session.mirror.active) {
-        if(usb.mirror(true)) {
-          mirrorRequested=true;lastNavigationRequestAt=0;
-          connectStep=FLOW_NATIVE;
-        }
-      } else if(connectStep == FLOW_STOP_FOR_GAME && usb.commandIdle()) {
-        usb.session.files.mark("Main menu verified; preparing the selected script");connectStep = FLOW_START_GAME;
-      } else if(connectStep == FLOW_START_GAME && usb.commandIdle() && !usb.session.mirror.busy()) {
-        if(pendingGameTemplate!=null && (pendingMegalodon?usb.launchMegalodon(pendingGameTemplate):pendingFilesPath!=null && usb.launchFilesGame(pendingGameTemplate,pendingFilesPath))) {
-          cancelGameInputs();gameInputs.reset();gamePresentation=true;gameNativePresentation=false;mirrorRequested=false;deviceScreenControl=false;
-          decoder.reset();mirror.reset();mirrorStream.clearScreen();
-          cancelConnect();scheduleGameRefresh(0);updateScreenStatus();return;
-        }
-      } else if(connectStep == FLOW_FILES_CHECK && usb.menuQueryReady()) {
-        selectionQuerySeen=usb.session.menuReplies;if(usb.queryMenu())connectStep=FLOW_FILES_WAIT;
-      } else if(connectStep == FLOW_FILES_WAIT && usb.commandIdle() && usb.session.menuReplies!=selectionQuerySeen) {
-        RemoteMenu m=RemoteMenu.parse(usb.session.menuJson);
-        if(m!=null && m.isMegalodon() && usb.session.files.nativeGameMenuVisible) {
-          pendingMegalodon=true;pendingFilesPath="Megalodon (RAM)";filesExitLimit=2;
-          filesExitCommands=filesExitRetries=0;
-          leaveFilesLevel();
-        } else if(m!=null && m.isFilesRun()) {
-          if(!usb.session.files.menuVisible){
-            usb.session.files.mark("Files action not visible in current screen");
-            cancelConnect();explain("Files selection unavailable","Open the JS file again in Files. Its Run action must be visible before launch.");return;
-          }
-          if(usb.readFilesInfo(usb.session.menuJson)){connectStep=FLOW_FILE_INFO;filesRevision=SystemClock.elapsedRealtime();}
-          // A navigation cooldown can still be active after this read-only
-          // reply. Keep the scheduled tick even when USB is now silent.
-        } else if((usb.session.files.menuVisible || usb.session.files.nativeGameMenuVisible) && m==null){
-          usb.session.files.mark("Files menu response unavailable");cancelConnect();
-          explain("Selection unavailable","The current menu could not be verified. Nothing was started.");return;
-        } else {
-          usb.session.files.clear();cancelConnect();
-          if(linkCommand("nav select"))lastNavigationRequestAt=SystemClock.elapsedRealtime();
-          updateScreenStatus();return;
-        }
-      } else if(connectStep == FLOW_FILE_INFO && usb.commandIdle() && usb.session.files.infoComplete
-          && SystemClock.elapsedRealtime()-filesRevision>=200
-          && SystemClock.elapsedRealtime()-lastNativeDrawAt>=150) {
-        pendingFilesPath=usb.session.files.infoPath;
-        if(pendingFilesPath==null){cancelConnect();explain("File path unsupported","The selected file path could not be read safely. No script was started.");return;}
-        filesExitLimit=2;
-        for(int i=0;i<pendingFilesPath.length();i++)if(pendingFilesPath.charAt(i)=='/')filesExitLimit++;
-        leaveFilesLevel();
-      } else if(connectStep == FLOW_FILE_RETURN && usb.commandIdle() && usb.session.files.clears>filesRevision) {
-        filesExitUnconfirmed=false;filesRedrawAt=SystemClock.elapsedRealtime();connectStep=FLOW_FILES_ROOT_QUERY;
-      } else if(connectStep == FLOW_FILE_RETURN && usb.commandIdle()
-          && SystemClock.elapsedRealtime()-filesEscapeAt>=600) {
-        filesExitUnconfirmed=true;filesRedrawAt=SystemClock.elapsedRealtime();connectStep=FLOW_FILES_ROOT_QUERY;
-        usb.session.files.mark("EXIT redraw missing; checking current menu before any retry");
-      } else if(connectStep == FLOW_FILES_ROOT_QUERY && usb.menuQueryReady()
-          && SystemClock.elapsedRealtime()-filesRedrawAt>=100) {
-        selectionQuerySeen=usb.session.menuReplies;
-        if(usb.queryMenu())connectStep=FLOW_FILES_ROOT_WAIT;
-      } else if(connectStep == FLOW_FILES_ROOT_WAIT && usb.commandIdle() && usb.session.menuReplies!=selectionQuerySeen) {
-        RemoteMenu current=RemoteMenu.parse(usb.session.menuJson);
-        if(RemoteMenu.parseRoot(usb.session.menuJson)!=null) {
-          filesRootVerified=true;
-          usb.session.files.mark("Main menu verified; preparing selected JS");
-          if(!prepareFilesGame(pendingFilesPath)) {usb.session.files.mark("Bundled Files bridge could not be prepared");cancelConnect();}
+          if (liveUI())
+            explain(
+                "Navigation-only connection",
+                "Bruce was identified, but the USB JavaScript bridge did not report the functions"
+                    + " needed for screen mirroring. Navigation remains available using the"
+                    + " physical device screen. No capture was started.");
+          updateScreenStatus();
           return;
         }
-        if(current==null){stopFilesPreparation("Menu response could not be verified");return;}
-        leaveFilesLevel();
-      } else if(connectStep == FLOW_CHECK_ROOT && usb.menuQueryReady()) {
-        if(usb.session.externalInterpreter){cancelConnect();return;}
-        selectionQuerySeen=usb.session.menuReplies;
-        if(usb.queryMenu())connectStep = FLOW_WAIT_ROOT;
-      } else if(connectStep == FLOW_WAIT_ROOT && usb.session.menuReplies!=selectionQuerySeen) {
-        RemoteMenu root=RemoteMenu.parseRoot(usb.session.menuJson);
-        String expected=root==null?null:root.imageKey(menuMappings);
-        boolean knownImage=returnImageKey!=null && menuMappings.containsValue(returnImageKey);
-        if(root!=null && (!knownImage || returnImageKey.equals(expected))) {
-          if(!menuMappings.isEmpty() && (returnImageKey==null || menuMappings.containsValue(returnImageKey))) {
-            startMenuView();return;
-          }
-          beginConnectFlow(FLOW_STOP_CAPTURE);return;
+        // Capture uses the firmware display logger with the built-in theme.
+        decoder.reset();
+        mirrorStream.reset();
+        mirror.reset();
+        screenPackets = geometryPackets = malformed = 0;
+        lastNavigationRequestAt = 0;
+        if (usb.mirror(true)) {
+          navigationOnly = false;
+          mirrorRequested = true;
+          deviceScreenControl = false;
+          connectStep = FLOW_NATIVE;
         }
-        // An image inside a tool is not a return to the root. Starting our
-        // cleanup interpreter here would interrupt the user's tool or game.
-        menuRequired=false;returnImageKey=null;cancelConnect();updateScreenStatus();return;
-      } else if(connectStep == FLOW_STOP_CAPTURE && usb.commandIdle()) {
-        if(usb.session.externalInterpreter) {cancelConnect();return;}
-        if(usb.mirror(false))connectStep = FLOW_RETURN_ROOT;
-      } else if(connectStep == FLOW_RETURN_ROOT && usb.commandIdle() && !usb.session.mirror.active) {
-        // Returning from Config does not change the theme. Re-read only when an
-        // actual image path is absent from the current theme map.
-        if(menuMappings.isEmpty() || returnImageKey!=null && !menuMappings.containsValue(returnImageKey)) {
-          if(usb.syncTheme())connectStep = FLOW_THEME;
-        } else {startMenuView();return;}
-      } else if(connectStep == FLOW_PREPARE_SELECTION && usb.commandIdle()) {
-        if(warmRootSelection && usb.session.mirror.active && usb.menuQueryReady()) {
-          selectionQuerySeen=usb.session.menuReplies;
-          if(usb.queryMenu())connectStep=FLOW_VERIFY_SELECTION;
-        } else if(!usb.session.mirror.active && usb.mirror(true)) {
-          mirrorRequested=true;deviceScreenControl=false;connectStep = FLOW_WAIT_CAPTURE;
-        }
-      } else if(connectStep == FLOW_WAIT_CAPTURE && usb.session.mirror.active && !usb.session.mirror.busy()) {
-        long now=SystemClock.elapsedRealtime();
-        boolean nativeScreenReady=mirrorStream.hasGeometry() && mirrorStream.hasClear()
-            && !mirrorStream.broken() && mirror.rejected()==0 && mirror.lastFrame()>0;
-        if(nativeScreenReady && now-lastNativeDrawAt>=40 && usb.menuQueryReady()) {
-          selectionQuerySeen=usb.session.menuReplies;
-          if(usb.queryMenu())connectStep = FLOW_VERIFY_SELECTION;
-        }
-      } else if(connectStep == FLOW_VERIFY_SELECTION && usb.commandIdle() && usb.session.menuReplies!=selectionQuerySeen) {
-        RemoteMenu check=RemoteMenu.parseRoot(usb.session.menuJson);
-        boolean unchanged=check!=null && pendingRootSelection!=null
-            && check.active==pendingRootSelection.active && check.identity().equals(pendingRootSelection.identity())
-            && (rootCaptureKey==null || rootCaptureKey.equals(check.imageKey(menuMappings)));
-        if(!unchanged) {
-          pendingRootSelection=null;menuProblem="Selection changed during screen setup. Select again.";
-          if(warmRootSelection) {startMenuView();return;}
-          beginConnectFlow(FLOW_STOP_CAPTURE);return;
-        }
-        if(usb.selectRoot(check.active,usb.session.menuJson)) {
-          if(warmRootSelection)warmRootEntries++;
-          pendingRootSelection=null;themeSelectSent=true;nativeEntrySeen=false;
-          lastNavigationRequestAt=SystemClock.elapsedRealtime();connectStep = FLOW_SELECTION_SENT;
-        }
-      } else if(connectStep == FLOW_SELECTION_SENT && usb.commandIdle()) {
-        openingMs=SystemClock.elapsedRealtime()-openingAt;cancelConnect();updateScreenStatus();return;
+      } else if (connectStep == FLOW_NATIVE
+          && usb.session.mirror.active
+          && !usb.session.mirror.busy()) {
+        cancelConnect();
+        updateScreenStatus();
+        return;
+      } else if (connectStep == FLOW_CHECK_STOP && usb.menuQueryReady()) {
+        selectionQuerySeen = usb.session.menuReplies;
+        if (usb.queryMenu()) connectStep = FLOW_WAIT_STOP_MENU;
+      } else if (connectStep == FLOW_WAIT_STOP_MENU
+          && usb.commandIdle()
+          && usb.session.menuReplies != selectionQuerySeen) {
+        if (!RemoteMenu.isRoot(usb.session.menuJson) || usb.session.externalInterpreter) {
+          cancelConnect();
+          explain(
+              "Return to the main menu",
+              "Go back to the main menu on Bruce, then choose Stop mirror again.");
+        } else if (usb.mirror(false)) connectStep = FLOW_STOP;
+      } else if (connectStep == FLOW_STOP && usb.commandIdle() && !usb.session.mirror.active) {
+        navigationOnly = true;
+        cancelConnect();
       }
     }
-    updateScreenStatus(); ui.postDelayed(connectTick,20);
+    updateScreenStatus();
+    ui.postDelayed(connectTick, 20);
   }
 
-  private boolean gameInputReady() {
-    return usb.session.game.nativeUi ? gameNativePresentation && mirrorStream.hasGeometry() && mirrorStream.hasClear() && !mirrorStream.broken() && mirrorStream.lastDraw()>=usb.session.game.nativeUiAt
-        : usb.session.game.screen.usable(SystemClock.elapsedRealtime());
+  private void navigationSent() {
+    lastNavigationRequestAt = SystemClock.elapsedRealtime();
+    if (menuDisplay) {
+      nextMenuPoll = lastNavigationRequestAt + 260;
+      ui.removeCallbacks(menuRefresh);
+      ui.postDelayed(menuRefresh, 280);
+    }
+  }
+
+  private void refreshMenu() {
+    if (!menuDisplay || !foreground || !resumed || !linkReady() || connectStep != FLOW_IDLE) return;
+    long now = SystemClock.elapsedRealtime();
+    UsbSerialSession session = usb.session;
+    if (session.externalInterpreter) {
+      showMenuMessage("Script running · see device");
+      lastMenuReplyAt = 0;
+      return;
+    }
+    if (session.menuReplies != seenMenu) {
+      seenMenu = session.menuReplies;
+      lastMenuReplyAt = now;
+      RemoteMenu menu = RemoteMenu.parse(session.menuJson);
+      if (menu == null) showMenuMessage("Menu unavailable · see device");
+      else {
+        String signature = session.menuJson + "|" + session.themePath + "|" + session.themeDigest;
+        if (!signature.equals(displayedMenuSignature)) {
+          mirror.showMenu(menu, session.themePath, session.themeDigest, "");
+          displayedMenuSignature = signature;
+          lastMenuReport =
+              menu.title + " / " + menu.labels[menu.active] + " / " + mirror.menuArtworkStatus();
+        }
+      }
+    } else if (lastMenuReplyAt > 0 && now - lastMenuReplyAt > 3500) {
+      showMenuMessage("Waiting for firmware menu…");
+    }
+    if (!usb.menuQueryReady() || !usb.commandIdle() || now < nextMenuPoll) return;
+    if (now >= nextThemePoll) {
+      nextThemePoll = now + 8000;
+      if (usb.queryTheme(false)) return;
+    }
+    if (!java.util.Objects.equals(checkedManifest, session.themePath)) {
+      checkedManifest = session.themePath;
+      if (UsbSerialSession.validManifest(checkedManifest) && usb.queryTheme(true)) return;
+    }
+    if (usb.queryMenu()) nextMenuPoll = now + 650;
+  }
+
+  private void showMenuMessage(String message) {
+    if (message.equals(displayedMenuSignature)) return;
+    mirror.showMenu(null, null, null, message);
+    displayedMenuSignature = message;
+    lastMenuReport = message;
   }
 
   private boolean screenUsable() {
-    if(gamePresentation)return connectStep == FLOW_IDLE && usb.isReady() && usb.session.game.active
-        && !usb.session.game.awaitingExit() && gameInputReady()
-        && mirror.lastFrame()>0 && mirror.rejected()==0;
-    if(menuMode)return connectStep == FLOW_IDLE && menuSnapshot!=null && usb.isReady()
-        && !usb.session.externalInterpreter && SystemClock.elapsedRealtime()-menuReceivedAt<2500
-        && (!usb.session.mirror.active || mirrorStream.hasGeometry() && !mirrorStream.broken());
-    return connectStep == FLOW_IDLE && mirrorRequested && usb.isReady() && usb.session.mirror.active && !usb.session.externalInterpreter
-        && mirrorStream.hasGeometry() && mirrorStream.hasClear() && !mirrorStream.broken() && !mirrorStream.unsupportedSprites()
-        && mirror.rejected() == 0 && mirrorStream.lastDraw() >= lastNavigationRequestAt;
-  }
-
-  private void startMenuView() {
-    cancelConnect();menuMode=true;menuRequired=false;mirrorRequested=usb.session.mirror.active;deviceScreenControl=false;
-    menuMappings=usb.session.mirror.themes.mappingSnapshot();
-    menuForeground=usb.session.mirror.themes.primary;menuBackground=usb.session.mirror.themes.background;
-    menuSnapshot=null;nativeFromTheme=false;nativeEntrySeen=false;themeSelectSent=false;rootCaptureKey=null;menuReplySeen=usb.session.menuReplies;menuDue=0;
-    mirror.clearScreen();
-    // Preserve the live decoder, including a partially received native record.
-    // Only theme changes or connection cleanup stop the owned capture.
-    if(!usb.session.mirror.active){decoder.reset();mirrorStream.clearScreen();}
-    ui.removeCallbacks(menuTick);ui.post(menuTick);updateScreenStatus();
-  }
-
-  private void advanceMenu() {
-    ui.removeCallbacks(menuTick);
-    if(!menuMode || !foreground || isDestroyed() || !usb.isReady())return;
-    long now=SystemClock.elapsedRealtime();
-    if(usb.session.externalInterpreter) {
-      menuSnapshot=null;menuImageShown=false;mirror.clearScreen();
-      updateScreenStatus();ui.postDelayed(menuTick,1200);return;
-    }
-    if(usb.session.menuReplies!=menuReplySeen) {
-      menuReplySeen=usb.session.menuReplies;
-      RemoteMenu next=RemoteMenu.parseRoot(usb.session.menuJson);
-      menuSnapshot=next;menuReceivedAt=now;
-      if(menuNavigationAt>0){menuLatencyMs=now-menuNavigationAt;menuNavigationAt=0;}
-      if(next!=null)menuImageShown=mirror.showMenu(next,menuMappings,menuForeground,menuBackground);
-      else {menuImageShown=false;mirror.clearScreen();menuProblem="Device is outside the main menu. Use Back / Exit to return.";}
-      menuDue=now+MenuRefreshPolicy.delay(now,lastNavigationRequestAt);
-    }
-    if(resumed && !usb.session.externalInterpreter && usb.menuQueryReady() && now>=menuDue) {
-      if(usb.queryMenu())menuDue=now+7000;
-    }
-    updateScreenStatus();ui.postDelayed(menuTick,MenuRefreshPolicy.nextWake(now,menuDue));
+    return connectStep == FLOW_IDLE
+        && mirrorRequested
+        && usb.isReady()
+        && usb.session.mirror.active
+        && !usb.session.externalInterpreter
+        && mirrorStream.hasGeometry()
+        && mirrorStream.hasClear()
+        && !mirrorStream.broken()
+        && !mirrorStream.unsupportedSprites()
+        && mirror.rejected() == 0
+        && mirrorStream.lastDraw() >= lastNavigationRequestAt;
   }
 
   private String inputStatus() {
-    if (!gamePresentation && mirrorStream.unsupportedSprites())
-      return "Megalodon sprites are not sent by stock Bruce";
     if (usb.isClosing()) return "Stopping device session…";
     if (connectStep == FLOW_PROBE) return "Checking Bruce compatibility…";
-    if(gamePresentation && !usb.isReady())return usb.inputState();
-    if(gamePresentation && usb.session.game.awaitingExit())return "Leaving game · waiting for Bruce…";
-    if(gamePresentation)return usb.session.game.active?gameInputReady()?"JS running · use the screen controls · EXIT to return":"Waiting for game frames…":usb.session.game.outcome;
-    if(connectStep == FLOW_FILE_INFO)return "Reading selected file…";
-    if(connectStep >= FLOW_FILE_RETURN && connectStep <= FLOW_FILES_ROOT_WAIT)return "Leaving Files to start the game…";
-    if(connectStep == FLOW_RESUME_NATIVE)return "Restoring live screen…";
-    if(connectStep == FLOW_STOP_FOR_GAME || connectStep == FLOW_START_GAME)return "Preparing selected JS mirror…";
-    if(connectStep == FLOW_CHECK_ROOT||connectStep == FLOW_WAIT_ROOT)return "Checking image menu…";
-    if(connectStep>=FLOW_PREPARE_SELECTION)return "Preparing live screen before SELECT…";
-    if(connectStep == FLOW_STOP_CAPTURE||connectStep == FLOW_RETURN_ROOT)return "Returning to theme menu…";
-    if(menuMode) return usb.session.externalInterpreter?"Script running · no live menu view"
-        :menuSnapshot==null?menuProblem.isEmpty()?"Reading main menu…":menuProblem:"Selected: "+menuSnapshot.selected();
+    if (connectStep == FLOW_INITIAL_MENU || connectStep == FLOW_INITIAL_MENU_WAIT)
+      return "Checking the main menu before mirror setup…";
+    if (connectStep == FLOW_WAIT_SCRIPT_EXIT)
+      return "Stopping JavaScript · waiting for interpreter exit…";
+    if (connectStep == FLOW_ORPHAN_STOP) return "Recovering the previous screen capture…";
+    if (connectStep == FLOW_CHECK_STOP
+        || connectStep == FLOW_WAIT_STOP_MENU
+        || connectStep == FLOW_STOP) return "Stopping mirror…";
     if (usb.captureDraining()) return "Finishing stop…";
     if (!usb.isReady() || usb.session.mirror.busy()) return usb.inputState();
     if (!usb.commandIdle()) return "Waiting for Bruce…";
+    if (menuDisplay)
+      return usb.session.externalInterpreter
+          ? "Script running · use the device screen"
+          : "Firmware menu view · SELECT uses the device screen";
     if (navigationOnly) return "Navigation only · use the device screen";
     if (deviceScreenControl) return "Ready · use the device screen";
     if (usb.session.externalInterpreter) return "Script running · screen incomplete";
     if (mirrorRequested && usb.session.mirror.active) {
       if (screenUsable()) return "Ready for input";
-      if (mirror.rejected() > 0 || mirrorStream.broken()) return "Screen incomplete · check screen status";
-      return mirrorStream.hasClear() ? "Waiting for updated screen" : "Waiting for screen data · try Next";
+      if (mirror.rejected() > 0 || mirrorStream.broken())
+        return "Screen incomplete · check screen status";
+      return mirrorStream.hasClear()
+          ? "Waiting for updated screen"
+          : "Waiting for screen data · try Next";
     }
     return "Tap CONNECT";
   }
@@ -1492,61 +1624,69 @@ public final class MainActivity extends Activity implements TransportListener {
   }
 
   private void updateScreenStatus() {
-    if (root != null) root.setKeepScreenOn(foreground && usb.isReady() && (gamePresentation || menuMode || mirrorRequested && usb.session.mirror.active));
+    if (root != null)
+      root.setKeepScreenOn(
+          foreground && usb.isReady() && mirrorRequested && usb.session.mirror.active);
     if (inputText != null) {
       setLabel(inputText, inputStatus());
-      boolean message = navigationOnly || usb.session.externalInterpreter || usb.session.game.awaitingExit()
-          || mirrorStream.unsupportedSprites() || !menuProblem.isEmpty()
-          || linkReady() && (mirror.rejected() > 0 || mirrorStream.broken());
+      boolean message =
+          expandedMirror
+              || navigationOnly
+              || usb.session.externalInterpreter
+              || linkReady()
+                  && (mirror.rejected() > 0
+                      || mirrorStream.broken()
+                      || mirrorStream.unsupportedSprites());
       inputText.setVisibility(message ? View.VISIBLE : View.GONE);
     }
-    boolean controlsAvailable=linkReady() && connectStep == FLOW_IDLE && !usb.session.game.awaitingExit();
-    if (remoteKeys != null) for (int i = 0; i < remoteKeys.getChildCount(); i++)
-      remoteKeys.getChildAt(i).setEnabled(controlsAvailable);
+    boolean controlsAvailable = linkReady() && connectStep == FLOW_IDLE;
+    if (remoteKeys != null)
+      for (int i = 0; i < remoteKeys.getChildCount(); i++)
+        remoteKeys.getChildAt(i).setEnabled(controlsAvailable);
     if (usbStatusText != null) {
       setLabel(usbStatusText, usb.isOpen() ? "● USB CONNECTED" : "USB DISCONNECTED");
       int color = usb.isOpen() ? FusionTheme.LIME : MUTED;
       if (usbStatusText.getCurrentTextColor() != color) usbStatusText.setTextColor(color);
     }
     if (deviceSubtitle != null) {
-      String name = linkReady() ? usb.verifiedName() : store.usbName();
-      setLabel(deviceSubtitle, name == null || name.isEmpty() ? "USB device" : name.replace("Lilygo ", "").replace("LILYGO ", ""));
+      String name = linkReady() ? usb.verifiedName() : null;
+      setLabel(
+          deviceSubtitle,
+          name == null || name.isEmpty()
+              ? (usb.isOpen() ? "Identifying USB device…" : "USB disconnected")
+              : name.replace("Lilygo ", "").replace("LILYGO ", ""));
     }
     if (encoderControl != null) encoderControl.setAvailable(controlsAvailable);
     if (connectAction != null) {
-      boolean busy=connectStep != FLOW_IDLE || usb.isClosing() || usb.captureDraining() || usb.session.mirror.busy() || usb.session.game.uploading();
-      setLabel(connectAction, usb.isClosing()||usb.captureDraining()?"Closing…":connectStep == FLOW_CONNECT?"Connecting…"
-          :filesReadOnlyFlow()?"Preparing game…"
-          :connectStep == FLOW_RESUME_NATIVE?"Restoring screen…"
-          :connectStep == FLOW_STOP_FOR_GAME||connectStep == FLOW_START_GAME||usb.session.game.uploading()?"Starting game…":connectStep == FLOW_CHECK_ROOT||connectStep == FLOW_WAIT_ROOT?"Checking menu…":connectStep>=FLOW_PREPARE_SELECTION?"Opening menu…":connectStep == FLOW_STOP_CAPTURE||connectStep == FLOW_RETURN_ROOT?"Returning…"
-          :connectStep == FLOW_VERIFY?"Verifying…":connectStep == FLOW_PROBE?"Checking firmware…":connectStep == FLOW_THEME?"Syncing theme…":connectStep == FLOW_NATIVE?"Starting mirror…"
-          :navigationOnly||usb.session.mirror.active||menuMode||usb.session.game.engaged()?"DISCONNECT":"CONNECT");
+      boolean busy =
+          connectStep != FLOW_IDLE
+              || usb.isClosing()
+              || usb.captureDraining()
+              || usb.session.mirror.busy();
+      setLabel(connectAction, busy ? "Working…" : usb.isReady() ? "DISCONNECT" : "CONNECT");
       connectAction.setEnabled(!busy);
     }
     if (screenText != null) {
-      String description="Screen status. " + presentationStatus();
-      if(!android.text.TextUtils.equals(screenText.getContentDescription(),description))
+      String description = "Screen status. " + presentationStatus();
+      if (!android.text.TextUtils.equals(screenText.getContentDescription(), description))
         screenText.setContentDescription(description);
     }
   }
 
   private String presentationStatus() {
-    return !gamePresentation && mirrorStream.unsupportedSprites()
-        ? "Bruce reported Not Supported for Megalodon: its compiled game does not send sprite pixels over USB. The Files bridge handles JavaScript drawing calls; it cannot capture this compiled game."
-        :gamePresentation?usb.session.game.awaitingExit()?"Game exit requested · waiting for interpreter completion":"Selected Files script · USB graphics bridge"
-        :connectStep == FLOW_RESUME_NATIVE?"Restoring the native screen after the confirmed game exit…"
-        :connectStep == FLOW_STOP_FOR_GAME||connectStep == FLOW_START_GAME?"Preparing a new mirrored game…":connectStep == FLOW_CHECK_ROOT||connectStep == FLOW_WAIT_ROOT?"Checking whether Bruce returned to the main menu…":connectStep>=FLOW_PREPARE_SELECTION?"Preparing native screen capture…"
-        :connectStep == FLOW_STOP_CAPTURE||connectStep == FLOW_RETURN_ROOT?"Stopping capture for the image menu…"
-        :connectStep == FLOW_THEME?"Reading current theme images from Bruce…"
-        :connectStep == FLOW_PROBE?"Checking local JavaScript bridge capabilities…"
-        :navigationOnly?"USB navigation available · screen mirroring unavailable on this firmware. Use the physical display."
-        :menuMode?usb.session.externalInterpreter?"Game/script screen unavailable":"Main menu · "+(menuImageShown?"original theme image":"reported root selection")
-        :usb.session.externalInterpreter?"This script was started outside the app Files launch flow. Exit it, then choose Files → your JS file → JS Script Run using the app controls."
-        :usb.session.mirror.busy()?"USB mirror · "+usb.session.mirror.state()
-        :!mirrorRequested || !usb.session.mirror.active?"USB mirror · stopped"
-        :mirror.rejected()>0 || mirrorStream.broken()?"Screen incomplete · open Screen status"
-        :!mirrorStream.hasClear()?"Waiting for screen data · try NEXT"
-        :mirror.gifPreviews()>0?"USB screen · GIF first-frame preview":"USB screen · approximate native rendering";
+    if (usb.session.externalInterpreter)
+      return "An external script is running. Use the device display.";
+    if (menuDisplay) return "Firmware menu view. Tools and games use the device screen.";
+    if (navigationOnly) return "Navigation only. Use the device display.";
+    if (usb.session.mirror.busy()) return usb.session.mirror.state();
+    if (!mirrorRequested || !usb.session.mirror.active) return "Mirror stopped";
+    if (mirrorStream.unsupportedSprites() || mirrorStream.broken() || mirror.rejected() > 0)
+      return "Screen incomplete. Use the device display.";
+    return mirrorStream.hasClear()
+        ? (mirror.partial()
+            ? "Native display capture · approximate drawing"
+            : "Native display capture")
+        : "Waiting for screen data. Try NEXT.";
   }
 
   @Override
@@ -1555,21 +1695,25 @@ public final class MainActivity extends Activity implements TransportListener {
     status = s;
     detail = d;
     if ("Capture stop acknowledged".equals(d)) {
-      mirrorRequested = false; mirrorStream.clearScreen(); mirror.clearScreen();
+      mirrorRequested = false;
+      mirrorStream.clearScreen();
+      mirror.clearScreen();
     }
-    if (s.equals("Disconnected") || s.equals("Connection error") || s.equals("USB control stopped")) {
-      cancelGameInputs();ui.removeCallbacks(menuTick);cancelGameRefresh();gamePresentation=false;gameNativePresentation=false;gameReturnToNative=false;menuMode=false;menuSnapshot=null;menuMappings=Collections.emptyMap();nativeFromTheme=false;themeSelectSent=false;returnImageKey=null;menuProblem="";
-      cancelConnect(); mirror.clearImages();
+    if (s.equals("Disconnected")
+        || s.equals("Connection error")
+        || s.equals("USB control stopped")) {
+      cancelConnect();
       console.clear();
-      if (consoleText != null) consoleText.setText("Link closed. Previous output cleared.");
+      if (consoleText != null) consoleText.setText(R.string.link_output_cleared);
       decoder.reset();
       mirror.clearScreen();
       mirrorRequested = false;
-      navigationOnly = false;
+      menuDisplay = navigationOnly = false;
+      ui.removeCallbacks(menuRefresh);
       mirrorStream.clearScreen();
       deviceScreenControl = false;
       if (controlDialog != null) controlDialog.dismiss();
-      if(s.equals("USB control stopped"))usb.closeSafely(d);
+      if (s.equals("USB control stopped")) usb.closeSafely(d);
     }
     if (connectionText != null) connectionText.setText(status);
     updateScreenStatus();
@@ -1584,8 +1728,9 @@ public final class MainActivity extends Activity implements TransportListener {
 
   @Override
   public void ready(String address, String name) {
-    if(isDestroyed())return;
-    store.rememberUsb(name); render();
+    if (isDestroyed()) return;
+    store.rememberUsb(name);
+    render();
   }
 
   @Override
@@ -1601,17 +1746,17 @@ public final class MainActivity extends Activity implements TransportListener {
     }
     lastNotification = now;
     decoder.accept(bytes);
+    if (menuDisplay) {
+      // Process complete metadata replies on the UI thread after USB dispatch finishes.
+      ui.removeCallbacks(menuRefresh);
+      ui.post(menuRefresh);
+    }
     scheduleOutput();
     // Respond to actual USB completion; periodic ticks only cover quiet links.
-    if(connectStep != FLOW_IDLE){ui.removeCallbacks(connectTick);ui.post(connectTick);}
-    else if(gamePresentation) {
-      // Consume complete transactions in this bounded read slice, before another
-      // queued USB callback. Canvas presentation still uses the next vsync.
-      if(!presentGameFrames(Long.MAX_VALUE))return;
-      scheduleGameRefresh(0);
-      drainGameInput();
+    if (connectStep != FLOW_IDLE) {
+      ui.removeCallbacks(connectTick);
+      ui.post(connectTick);
     }
-    else if(menuMode){ui.removeCallbacks(menuTick);ui.post(menuTick);}
   }
 
   @Override
@@ -1624,7 +1769,7 @@ public final class MainActivity extends Activity implements TransportListener {
 
   @Override
   public void sent(String command) {
-    if (command.startsWith("nav ") || command.startsWith("option ")) lastNavigationRequestAt = SystemClock.elapsedRealtime();
+    if (command.startsWith("nav ")) lastNavigationRequestAt = SystemClock.elapsedRealtime();
     scheduleOutput();
     if (foreground) updateScreenStatus();
   }
@@ -1639,28 +1784,34 @@ public final class MainActivity extends Activity implements TransportListener {
 
   private void connectionReport() {
     String report =
-        "Bruce trigger " + appVersion() + "\n"
+        "Bruce Trigger "
+            + appVersion()
+            + " Companion Edition\n"
             + usb.diagnostics()
-            + "\nPhone game inputs: " + gameInputs.summary()
-            + "\nPresentation: " + (gamePresentation?"Files JS graphics bridge":menuMode?usb.session.mirror.active?"Root theme view; native capture retained":"Root theme view; native capture starts on SELECT":usb.isReady()?"Native draw stream":"Disconnected")
-            + "\nRoot selections without capture restart: " + warmRootEntries
-            + "\nPresentation note: " + (menuProblem.isEmpty()?"None":menuProblem)
-            + "\nLast root navigation to metadata: " + menuLatencyMs + " ms"
-            + "\nLast capture preparation and root selection: " + openingMs + " ms"
-            + "\nFiles launch: " + usb.session.files.summary()
-            + "\nMost recent Files attempt: " + usb.session.files.historySummary()
-            + "\nMenu snapshot responses: " + usb.session.menuReplies
-            + "\nMenu snapshot selected: " + (menuSnapshot==null?"Unavailable":menuSnapshot.selected())
-            + "\nNative screen packets accepted: " + mirrorStream.packets()
-            + "\nNative records rejected: " + mirrorStream.rejected()
-            + "\nNative opcodes observed: " + mirrorStream.opcodeSummary()
-            + "\nNative unsupported sprite marker: " + mirrorStream.unsupportedSprites()
-            + "\nAndroid screen updates presented: " + mirror.presentedUpdates()
-            + "\nComplete game frames composed: " + mirror.gameFramesComposed()
-            + "\nLatest game frame presented: " + mirror.presentedGameFrame()
-            + "\nLast Android content change age: " + mirror.presentationAge(SystemClock.elapsedRealtime()) + " ms"
+            + "\nDisplay: "
+            + mirror.sourceWidth()
+            + "x"
+            + mirror.sourceHeight()
+            + " source pixels; scaling="
+            + new String[] {"Auto", "Crisp", "Smooth"}[mirror.scalingMode()]
+            + "; expanded="
+            + expandedMirror
+            + "\nNative screen packets accepted: "
+            + mirrorStream.packets()
+            + "\nNative records rejected: "
+            + mirrorStream.rejected()
+            + "\nNative opcodes observed: "
+            + mirrorStream.opcodeSummary()
+            + "\nNative unsupported sprite marker: "
+            + mirrorStream.unsupportedSprites()
+            + "\nAndroid screen updates presented: "
+            + mirror.presentedUpdates()
+            + "\nLast Android content change age: "
+            + mirror.presentationAge(SystemClock.elapsedRealtime())
+            + " ms"
             + "\nPresented updates are View draws, not firmware framebuffer frames."
-            + "\nScreen capture: " + usb.session.mirror.state()
+            + "\nScreen capture: "
+            + usb.session.mirror.state()
             + "\nNative display calls use the stock JS interpreter, never the serial task."
             + "\nDecoded screen packets: "
             + screenPackets
@@ -1668,12 +1819,22 @@ public final class MainActivity extends Activity implements TransportListener {
             + geometryPackets
             + "\nScreen packets rejected: "
             + (malformed + mirror.totalRejected())
-            + "\nImage records received: " + mirror.imagePackets()
-            + "\nTheme images rendered: " + mirror.renderedImages()
-            + "\nGIF first-frame previews: " + mirror.gifPreviews()
-            + "\nLast render rejection: " + mirror.lastRejection()
-            + "\nScreen counters describe the last requested capture and survive disconnect."
-            + "\nText renderer: stock GLCD 6x8; font/datum changes are not transmitted.";
+            + "\nImage records received: "
+            + mirror.imagePackets()
+            + "\nLast unresolved image record: "
+            + mirror.lastImageDetail()
+            + "\nLast firmware menu view: "
+            + lastMenuReport
+            + "\nTheme manifest: "
+            + (usb.session.themePath == null ? "Unreported" : usb.session.themePath)
+            + "\nTheme catalog fingerprint: "
+            + (usb.session.themeDigest == null ? "Unreported" : usb.session.themeDigest)
+            + "\nLast render rejection: "
+            + mirror.lastRejection()
+            + "\n"
+            + "Screen counters describe the last requested capture and survive disconnect.\n"
+            + "Text renderer: stock GLCD 6x8; font metrics and wrap state are not transmitted; some"
+            + " alignment is carried by the opcode/coordinates.";
     AlertDialog dialog =
         new GuardedDialogBuilder(this)
             .setTitle("Connection report")

@@ -1,0 +1,13 @@
+<resources>
+    <string name="control_select">SELECT</string>
+    <string name="storage_busy">Storage busy. Reopen Saved notes to retry.</string>
+    <string name="command_not_sent">Not sent · check the connection</string>
+    <string name="link_output_cleared">Link closed. Previous output cleared.</string>
+    <string name="card_wait">Still waiting for the card. Inspect the destination if the reader disconnects.</string>
+    <string name="card_installed">%1$s\n%2$s</string>
+    <string name="card_saved">Verified /Notes/%1$s</string>
+    <string name="card_error">Operation stopped. %1$s\nAfter an interrupted write, inspect .part, .tmp or .bak before retrying.</string>
+    <string name="card_access">Check card access.</string>
+    <string name="card_check">Checking card…</string>
+    <string name="card_busy">Another card operation is still running.</string>
+</resources>

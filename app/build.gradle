@@ -1,8 +1,49 @@
 plugins { id 'com.android.application' }
-android {
- namespace 'com.tabgrinder.brucetrigger'
- compileSdk 35
- defaultConfig { applicationId 'com.tabgrinder.brucetrigger'; minSdk 26; targetSdk 35; versionCode 102; versionName '1.0.2' }
- compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
- buildTypes { release { minifyEnabled false } }
+
+def licenseAssets = tasks.register('prepareLicenseAssets', Sync) {
+    from(rootProject.projectDir) { include 'LICENSE', 'LICENSE-MIT.txt' }
+    into(layout.buildDirectory.dir('generated/licenseAssets'))
 }
+
+def companionDir = layout.buildDirectory.dir('generated/companionAssets')
+def prepareCompanion = tasks.register('prepareCompanionAssets', Exec) {
+    def script = rootProject.file('tools/prepare_content.py')
+    inputs.file(script)
+    outputs.dir(companionDir)
+    def python = providers.environmentVariable('PYTHON').getOrElse(
+            System.getProperty('os.name').startsWith('Windows') ? 'python' : 'python3')
+    commandLine python, script, '--out', companionDir.get().asFile,
+            '--cache', rootProject.layout.projectDirectory.dir('.gradle/companion-repos').asFile
+}
+
+android {
+    namespace 'com.tabgrinder.brucetrigger'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.tabgrinder.brucetrigger'
+        minSdk 26
+        targetSdk 35
+        testInstrumentationRunner 'com.tabgrinder.brucetrigger.ContentInstrumentation'
+        versionCode 104
+        versionName '1.0.4'
+    }
+
+    sourceSets.main.assets.srcDir(companionDir)
+    sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/licenseAssets'))
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    buildTypes {
+        debug { applicationIdSuffix '.debug'; versionNameSuffix '-fix1' }
+        release {
+            minifyEnabled false
+            vcsInfo.include = false
+        }
+    }
+}
+
+tasks.named('preBuild') { dependsOn(licenseAssets, prepareCompanion) }
