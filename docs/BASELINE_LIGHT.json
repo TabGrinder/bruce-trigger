@@ -1,0 +1,32 @@
+{
+  "app": "Bruce Trigger",
+  "version": "1.0.3",
+  "version_code": 103,
+  "edition": "Light",
+  "application_id": "com.tabgrinder.brucetrigger",
+  "min_sdk": 26,
+  "target_sdk": 35,
+  "released_apk_filename": "BruceTrigger-v1.0.3-Light.apk",
+  "apk_sha256": "8486fa75c2503598824d91181d2b879df1085921c6ad6200c8fc905b858aebfa",
+  "apk_bytes": 378601,
+  "signer_sha256": "041ca9035b9e807025a0b12c3f01229800448267d1f17a46ec517cdf4514440b",
+  "hardware_targets": [
+    "LILYGO T-Embed CC1101",
+    "LILYGO T-Embed CC1101 Plus",
+    "M5Stack Cardputer-ADV"
+  ],
+  "physical_validation": "Pending on the signed Light APK.",
+  "checks": {
+    "android_lint": "No issues found in debug or release.",
+    "host_test_programs_passed": 22,
+    "upgrade": "Published v1.0.2 to the signed Light APK on an Android 8.0 (API 26) emulator. Installed APK SHA-256 matched the release asset.",
+    "signature_schemes_verified": [
+      "v2",
+      "v3"
+    ],
+    "runtime_permissions_declared": [],
+    "clean_unsigned_rebuild": "Byte-identical using the same JDK, SDK and locked build dependencies."
+  },
+  "source_commit_in_supplied_bundle": "f17befe8887ffedb0141aafd8b8e2d7c67375f40",
+  "reference": "Signed input APK supplied for comparison. Its version tag was absent from public Git at audit time."
+}

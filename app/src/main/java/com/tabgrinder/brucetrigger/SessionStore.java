@@ -94,9 +94,13 @@ final class SessionStore {
         return false;
       }
       new AtomicFile(f).delete();
+      // Older Android implementations remove the base and .bak files only.
+      // All three leaf paths were validated above, including this temporary file.
+      File pending = new File(f.getPath() + ".new");
+      if (pending.exists() && !pending.delete()) return false;
       return !f.exists()
           && !new File(f.getPath() + ".bak").exists()
-          && !new File(f.getPath() + ".new").exists();
+          && !pending.exists();
     }
   }
 }

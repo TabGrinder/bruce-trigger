@@ -2,7 +2,11 @@ package com.tabgrinder.brucetrigger;
 
 import java.nio.charset.StandardCharsets;
 
-/** Default T-Embed GLCD metrics. The stock wire format omits font/datum/wrap state. */
+/**
+ * Default GLCD metrics shared by the supported panels. Font face and wrap state
+ * are absent from the wire. Bruce 1603cf3 encodes some datum alignment into the
+ * text opcode and coordinates; it does not transmit custom-font metrics.
+ */
 final class NativeText {
   interface Sink {
     void glyph(int index, int x, int y, int scale, int foreground, int background, boolean opaque);

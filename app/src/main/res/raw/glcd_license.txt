@@ -1,7 +1,3 @@
-Bruce trigger 1.0
-
-Megalodon RAM adaptation: based on Bruce turururururu.cpp by IncursioHack, AGPL-3.0-or-later. Corresponding source is supplied in Bruce-trigger-1.0-source.zip, app/src/main/res/raw/megalodon.txt. The complete AGPL license is included as megalodon_license.txt and in the source LICENSE. The Android companion source retains its MIT copyright notice; the combined distribution is offered under AGPLv3-compatible terms.
-
 The original starting point for this library was the Adafruit_ILI9341
 library in January 2015.
 

@@ -1,6 +1,7 @@
 package com.tabgrinder.brucetrigger;
 
 import android.app.AlertDialog;
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.view.*;
 
@@ -17,6 +18,7 @@ final class GuardedDialogBuilder extends AlertDialog.Builder {
     return (e.getFlags() & (MotionEvent.FLAG_WINDOW_IS_OBSCURED | 2)) != 0;
   }
 
+  @SuppressLint("ClickableViewAccessibility") // Normal events reach the native click handler; covered events must never click.
   static void protect(View v) {
     v.setFilterTouchesWhenObscured(true);
     if (v.isClickable()) v.setOnTouchListener((view, event) -> obscured(event));

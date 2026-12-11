@@ -17,4 +17,6 @@ final class DeviceStore {
   String usbName() { return p.getString("usbName", null); }
   void rememberUsb(String name) { p.edit().putString("usbName", DisplayText.deviceName(name)).apply(); }
   void forgetUsb() { p.edit().remove("usbName").apply(); }
+  int scalingMode() { int value=p.getInt("scalingMode",MirrorSampling.AUTO);return value>=0&&value<=2?value:MirrorSampling.AUTO; }
+  void scalingMode(int value) { if(value>=0&&value<=2)p.edit().putInt("scalingMode",value).apply(); }
 }

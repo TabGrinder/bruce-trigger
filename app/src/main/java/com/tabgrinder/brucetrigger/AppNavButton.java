@@ -1,5 +1,6 @@
 package com.tabgrinder.brucetrigger;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.*;
 import android.view.*;
@@ -7,6 +8,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.*;
 
 /** Primary navigation for the Remote and Device screens. */
+@SuppressLint("ViewConstructor") // Created in code with a required section label; never inflated from XML.
 final class AppNavButton extends LinearLayout {
   private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
   private final float density;

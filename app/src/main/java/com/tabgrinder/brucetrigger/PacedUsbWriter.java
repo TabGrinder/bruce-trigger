@@ -5,12 +5,18 @@ import java.util.function.BooleanSupplier;
 
 /** Bounded paced writes: Android completion is not an acknowledgement of firmware consumption. */
 final class PacedUsbWriter {
-  // Largest accepted logical write: fixed, SHA-pinned graphics bridge; selected source is read on Bruce.
-  static final int MAX_WRITE_BYTES = 16384;
+  // Only fixed capture scripts and short commands travel over this link.
+  static final int MAX_WRITE_BYTES = 512;
   static final int CHUNK_BYTES = 64;
   static final long GAP_MS = 25;
-  interface Sender { int send(byte[] chunk); }
-  interface Pause { void waitMs(long millis) throws InterruptedException; }
+
+  interface Sender {
+    int send(byte[] chunk);
+  }
+
+  interface Pause {
+    void waitMs(long millis) throws InterruptedException;
+  }
 
   static int write(byte[] data, BooleanSupplier cancelled, Sender sender, Pause pause)
       throws InterruptedException {
@@ -32,5 +38,6 @@ final class PacedUsbWriter {
     }
     return offset;
   }
+
   private PacedUsbWriter() {}
 }

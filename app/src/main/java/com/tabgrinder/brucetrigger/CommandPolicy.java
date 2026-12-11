@@ -3,7 +3,9 @@ package com.tabgrinder.brucetrigger;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
-/** No arbitrary CLI/text injection. Each accepted command fits one conservative ATT write. */
+/**
+ * No arbitrary CLI/text injection. Accept only the short commands exposed by the local controls.
+ */
 public final class CommandPolicy {
   public static boolean allowed(String c) {
     return c != null
@@ -19,7 +21,6 @@ public final class CommandPolicy {
                 "info",
                 "free",
                 "storage free",
-                "uptime",
                 "reboot",
                 "poweroff",
                 "sleep")

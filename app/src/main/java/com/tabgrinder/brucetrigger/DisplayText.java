@@ -1,6 +1,6 @@
 package com.tabgrinder.brucetrigger;
 
-/** Display-only sanitation. Never treats a radio name as authenticated identity. */
+/** Display-only sanitation. Never treats a device name as authenticated identity. */
 public final class DisplayText {
   public static String deviceName(String raw) {
     if (raw == null) return "Bruce candidate";

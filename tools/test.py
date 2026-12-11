@@ -1,27 +1,32 @@
 #!/usr/bin/env python3
+"""Run deterministic USB, menu-control and renderer tests on JDK 17."""
 from pathlib import Path
+import re
 import subprocess
-r=Path(__file__).resolve().parents[1];out=r/'build/test';out.mkdir(parents=True,exist_ok=True)
-sources=[r/'app/src/main/java/com/tabgrinder/brucetrigger'/x for x in ['FrameDecoder.java','FrameValidator.java','CommandPolicy.java','WindowBudget.java','DisplayText.java','ConsoleBuffer.java','RotaryGesture.java','NativeMirrorStream.java','NativeText.java','NativePowerDialog.java','StockGlyphs.java','TransportListener.java','SelectedTransportListener.java']]+[r/'tests/ProtocolTest.java',r/'tests/NativeTextTest.java']
-subprocess.run(['java','com.sun.tools.javac.Main','--release','8','-d',str(out),*[str(x) for x in sources]],check=True)
-subprocess.run(['java','-cp',str(out),'ProtocolTest'],check=True)
-subprocess.run(['java','-cp',str(out),'com.tabgrinder.brucetrigger.NativeTextTest'],check=True)
-subprocess.run(['java','com.sun.tools.javac.Main','--release','8','-cp',str(out),'-d',str(out),str(r/'tests/SelectedTransportTest.java')],check=True)
-subprocess.run(['java','-cp',str(out),'com.tabgrinder.brucetrigger.SelectedTransportTest'],check=True)
-subprocess.run(['java','com.sun.tools.javac.Main','--release','8','-cp',str(out),'-d',str(out),str(r/'tests/SafetyTest.java')],check=True)
-subprocess.run(['java','-cp',str(out),'SafetyTest'],check=True)
+import tempfile
 
-subprocess.run(["java","com.sun.tools.javac.Main","--release","8","-cp",str(out),"-d",str(out),str(r/"tests/PresentationSafetyTest.java")],check=True)
-subprocess.run(["java","-cp",str(out),"PresentationSafetyTest"],check=True)
+root = Path(__file__).resolve().parents[1]
+src = root / "app/src/main/java/com/tabgrinder/brucetrigger"
+tests = root / "tests"
+production = """
+CardFiles PocketDocument ThemeRecord CommandPolicy ConsoleBuffer DisplayText FirmwareCompatibility FirmwareMemoryLog
+FrameDecoder FrameValidator LcdRaster MirrorSampling MirrorViewport NativeMirrorStream
+NativePowerDialog NativeText PacedUsbWriter RotaryGesture SelectedTransportListener
+StockGlyphs TransportListener UsbController UsbDiagnostics UsbMirrorBridge UsbProfile
+UsbSerialSession WindowBudget
+""".split()
 
-subprocess.run(["java","com.sun.tools.javac.Main","--release","8","-cp",str(out),"-d",str(out),str(r/"tests/InteractionTest.java")],check=True)
-subprocess.run(["java","-cp",str(out),"InteractionTest"],check=True)
-
-subprocess.run(["java","com.sun.tools.javac.Main","--release","8","-cp",str(out),"-d",str(out),str(r/"tests/NativeMirrorStreamTest.java")],check=True)
-subprocess.run(["java","-cp",str(out),"NativeMirrorStreamTest"],check=True)
-
-subprocess.run(['java','com.sun.tools.javac.Main','--release','8','-cp',str(out),'-d',str(out),str(r/'tests/NativePowerDialogTest.java')],check=True)
-subprocess.run(['java','-cp',str(out),'com.tabgrinder.brucetrigger.NativePowerDialogTest'],check=True)
-
-subprocess.run(['java','com.sun.tools.javac.Main','--release','8','-cp',str(out),'-d',str(out),str(r/'tests/LineBoundaryTest.java')],check=True)
-subprocess.run(['java','-cp',str(out),'LineBoundaryTest'],check=True)
+with tempfile.TemporaryDirectory() as classes:
+    sources = [src / (name + ".java") for name in production] + sorted(tests.rglob("*.java"))
+    subprocess.run(["javac", "--release", "8", "-d", classes, *map(str, sources)], check=True)
+    runs = 0
+    for path in sorted(tests.rglob("*.java")):
+        source = path.read_text(encoding="utf-8")
+        if not re.search(r"public static void main\s*\(", source):
+            continue
+        package = re.search(r"^package ([\w.]+);", source, re.MULTILINE)
+        name = (package[1] + "." if package else "") + path.stem
+        args = [str(tests / "fixtures/lcd-raster.csv")] if path.stem == "LcdRasterTest" else []
+        subprocess.run(["java", "-cp", classes, name, *args], cwd=root, check=True)
+        runs += 1
+    print(f"Passed {runs} host test programs.")

@@ -1,5 +1,6 @@
 package com.tabgrinder.brucetrigger;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.*;
 import android.os.Bundle;
@@ -9,6 +10,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.*;
 
 /** Touch-operated encoder. Rim motion is local input, never physical-position/LED telemetry. */
+@SuppressLint("ViewConstructor") // Created in code: navigation callbacks are required.
 final class EncoderControl extends FrameLayout {
   interface Step {
     boolean turn(int direction);
@@ -36,8 +38,8 @@ final class EncoderControl extends FrameLayout {
     setFocusable(true);
     setContentDescription("Rotary control. Turn outer ring to navigate; centre button selects.");
     setFilterTouchesWhenObscured(true);
-    Button b = new GameControlButton(c);
-    b.setText("SELECT");
+    Button b = new Button(c);
+    b.setText(R.string.control_select);
     b.setTextSize(14);
     b.setLetterSpacing(.12f);
     b.setTypeface(Typeface.MONOSPACE);
@@ -50,11 +52,6 @@ final class EncoderControl extends FrameLayout {
     addView(b, new LayoutParams((int) (88 * density), (int) (88 * density), Gravity.CENTER));
   }
 
-  void configureGameInput(GameControlButton.Input input) {
-    ((GameControlButton)getChildAt(0)).configureGameInput(input,"nav select",false);
-  }
-  private boolean gameMode(){return ((GameControlButton)getChildAt(0)).gameMode();}
-
   void setAvailable(boolean value) {
     if (available == value) return;
     available = value;
@@ -64,8 +61,8 @@ final class EncoderControl extends FrameLayout {
   }
 
   private double radius(float x, float y) {
-    double scale=Math.max(.5, Math.min(getWidth(),getHeight())/(160.0*density));
-    return Math.hypot(x - getWidth() / 2f, y - getHeight() / 2f) / (density*scale);
+    double scale = Math.max(.5, Math.min(getWidth(), getHeight()) / (160.0 * density));
+    return Math.hypot(x - getWidth() / 2f, y - getHeight() / 2f) / (density * scale);
   }
 
   private boolean ring(float x, float y) {
@@ -112,6 +109,9 @@ final class EncoderControl extends FrameLayout {
   }
 
   @Override
+  @SuppressLint(
+      "ClickableViewAccessibility") // Ring gestures map to the scroll actions below; the centre is
+                                    // a native Button.
   public boolean onTouchEvent(MotionEvent e) {
     if (!available) return false;
     if (GuardedDialogBuilder.obscured(e)) {
@@ -170,7 +170,7 @@ final class EncoderControl extends FrameLayout {
     int detents = gesture.move(next);
     if (detents != 0) {
       if (Integer.signum(detents) != Integer.signum(pendingSteps)) pendingSteps = 0;
-      int limit=gameMode()?8:2;
+      int limit = 2;
       pendingSteps = Math.max(-limit, Math.min(limit, pendingSteps + detents));
       lastMovement = SystemClock.uptimeMillis();
     }
@@ -183,11 +183,10 @@ final class EncoderControl extends FrameLayout {
       return;
     }
     if (pendingSteps == 0) return;
-    int limit=gameMode()?8:1;
-    for(int i=0;i<limit && pendingSteps!=0;i++) {
-      int direction=Integer.signum(pendingSteps);
-      if(!step.turn(direction))break;
-      pendingSteps-=direction;performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+    int direction = Integer.signum(pendingSteps);
+    if (step.turn(direction)) {
+      pendingSteps -= direction;
+      performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
     }
     if (pendingSteps != 0) postDelayed(flushInput, 32);
   }
@@ -238,20 +237,24 @@ final class EncoderControl extends FrameLayout {
   }
 
   @Override
-  protected void onMeasure(int width,int height) {
-    int side=Math.min(MeasureSpec.getSize(width),MeasureSpec.getSize(height));
-    int centre=Math.max((int)(48*density),Math.round(side*.55f));
-    View child=getChildAt(0);child.getLayoutParams().width=centre;child.getLayoutParams().height=centre;
-    super.onMeasure(width,height);
+  protected void onMeasure(int width, int height) {
+    int side = Math.min(MeasureSpec.getSize(width), MeasureSpec.getSize(height));
+    int centre = Math.max((int) (48 * density), Math.round(side * .55f));
+    View child = getChildAt(0);
+    child.getLayoutParams().width = centre;
+    child.getLayoutParams().height = centre;
+    super.onMeasure(width, height);
   }
 
   @Override
-  protected void onSizeChanged(int width,int height,int oldWidth,int oldHeight) {
-    super.onSizeChanged(width,height,oldWidth,oldHeight);artwork.size(width,height,density);
+  protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+    super.onSizeChanged(width, height, oldWidth, oldHeight);
+    artwork.size(width, height, density);
   }
 
   @Override
   protected void onDraw(Canvas c) {
-    super.onDraw(c);artwork.draw(c,angle);
+    super.onDraw(c);
+    artwork.draw(c, angle);
   }
 }
