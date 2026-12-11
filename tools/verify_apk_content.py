@@ -53,6 +53,11 @@ def verify(apk_file, repos):
             elif kind == "Themes":
                 device = "M5Stack Cardputer ADV themes" if board == "adv" else "LILYGO T-Embed CC1101 Plus themes"
                 source = repos / "bruce-firmware-themes" / device / "Themes" / name
+                raw = (source/"theme.json").read_bytes()
+                manifest = json.loads(raw)
+                images = {k: v for k,v in manifest.items() if isinstance(v,str) and v.startswith("menu/")}
+                if len(images)!=16 or images!=e["menuImages"] or e["manifestMd5"]!=hashlib.md5(raw,usedforsecurity=False).hexdigest():
+                    raise ValueError("Wrong menu mapping or fingerprint: " + str(source))
             else:
                 raise ValueError(kind)
             paths = sorted(p for p in source.rglob("*") if p.is_file()) if source.is_dir() else [source]

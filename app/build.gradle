@@ -38,7 +38,7 @@ android {
     }
 
     buildTypes {
-        debug { applicationIdSuffix '.debug' }
+        debug { applicationIdSuffix '.debug'; versionNameSuffix '-fix1' }
         release {
             minifyEnabled false
             vcsInfo.include = false

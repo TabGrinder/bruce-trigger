@@ -27,6 +27,96 @@ final class MirrorView extends View {
   private final LcdRaster.Sink lcdSink =
       (left, top, right, bottom) -> target.drawRect(left, top, right, bottom, p);
   private final NativeText.Sink textSink = this::drawGlyph;
+  // Menu metadata lives on a separate surface from native drawing evidence.
+  private RemoteMenu menu;
+  private Bitmap menuArtwork;
+  private boolean menuMode;
+  private String menuHint;
+  private String lastImageDetail = "None";
+
+  void showMenu(RemoteMenu next, String manifest, String digest, String hint) {
+    menuMode = true;
+    menu = next;
+    menuHint = hint;
+    menuArtwork = next == null ? null : artwork.menuImage(next, manifest, digest);
+    setContentDescription(next == null ? hint : "Firmware menu: " + next.labels[next.active]);
+    invalidate();
+  }
+
+  String menuArtworkStatus() {
+    return menuArtwork == null ? "Menu labels" : "Catalog image";
+  }
+
+  private void drawMenu(Canvas canvas) {
+    Paint ink = viewPaint;
+    ink.reset();
+    ink.setAntiAlias(true);
+    ink.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+    int w = menu == null ? 240 : menu.width, h = menu == null ? 135 : menu.height;
+    if (!viewport.fit(
+        w,
+        h,
+        getWidth(),
+        getHeight(),
+        getPaddingLeft(),
+        getPaddingTop(),
+        getPaddingRight(),
+        getPaddingBottom(),
+        scalingMode)) return;
+    int save = canvas.save();
+    canvas.translate(viewport.left, viewport.top);
+    canvas.scale(
+        (viewport.right - viewport.left) / (float) w, (viewport.bottom - viewport.top) / (float) h);
+    canvas.clipRect(0, 0, w, h);
+    if (menuArtwork != null) {
+      // Bruce's landscape MenuItemInterface passes y=13 with image centering enabled.
+      ink.setColor(Color.WHITE);
+      ink.setFilterBitmap(viewport.filtered);
+      canvas.drawBitmap(
+          menuArtwork,
+          (w - menuArtwork.getWidth()) / 2,
+          13 + (h - menuArtwork.getHeight()) / 2,
+          ink);
+    }
+    // Lay out the labels independently of panel font metrics.
+    canvas.scale(w / 240f, h / 135f);
+    ink.setTextSize(11);
+    ink.setColor(0xffc1d2d4);
+    if (menu == null) canvas.drawText(menuHint, 8, 70, ink);
+    else {
+      String title =
+          menu.root()
+              ? menu.labels[menu.active]
+              : menu.title.isEmpty() ? "Firmware menu" : menu.title;
+      canvas.drawText(
+          android.text.TextUtils.ellipsize(
+                  title,
+                  new android.text.TextPaint(ink),
+                  174,
+                  android.text.TextUtils.TruncateAt.END)
+              .toString(),
+          8,
+          14,
+          ink);
+      ink.setTextAlign(Paint.Align.RIGHT);
+      canvas.drawText((menu.active + 1) + " / " + menu.labels.length, 232, 14, ink);
+      ink.setTextAlign(Paint.Align.LEFT);
+      if (menuArtwork == null) {
+        int start = Math.max(0, Math.min(menu.active - 2, menu.labels.length - 5));
+        for (int i = start; i < Math.min(start + 5, menu.labels.length); i++) {
+          int y = 22 + (i - start) * 22;
+          if (i == menu.active) {
+            ink.setColor(0xff174b53);
+            canvas.drawRect(3, y, 237, y + 20, ink);
+          }
+          ink.setColor(i == menu.active ? Color.WHITE : 0xffb6c5c8);
+          canvas.drawText(menu.labels[i], 8, y + 15, ink);
+        }
+      }
+    }
+    canvas.restoreToCount(save);
+  }
+
   private long lastFrame;
   private boolean partial;
   private long contentVersion, presentedVersion, presentedUpdates, lastPresentedAt;
@@ -94,11 +184,14 @@ final class MirrorView extends View {
     clearScreen();
     contentVersion = presentedVersion = presentedUpdates = lastPresentedAt = 0;
     totalRejected = imagePackets = 0;
-    lastRejection = "None";
+    lastRejection = lastImageDetail = "None";
   }
 
   /** Erase stale pixels while retaining the last capture's diagnostic evidence. */
   void clearScreen() {
+    menuMode = false;
+    menu = null;
+    menuArtwork = null;
     powerDialog.reset();
     if (bitmap != null) bitmap.recycle();
     bitmap = null;
@@ -127,6 +220,10 @@ final class MirrorView extends View {
 
   long imagePackets() {
     return imagePackets;
+  }
+
+  String lastImageDetail() {
+    return lastImageDetail;
   }
 
   String lastRejection() {
@@ -354,6 +451,19 @@ final class MirrorView extends View {
         imagePackets++;
         Bitmap image = artwork.resolve(b, panelWidth, panelHeight);
         if (image == null) {
+          String wire =
+              new String(b, 12, b.length - 12, java.nio.charset.StandardCharsets.US_ASCII)
+                  .replaceAll("[^ -~]", "?");
+          lastImageDetail =
+              panelWidth
+                  + "x"
+                  + panelHeight
+                  + " fs="
+                  + (b[11] & 255)
+                  + " length="
+                  + b.length
+                  + " path="
+                  + (wire.isEmpty() ? "<empty>" : wire);
           reject("Image missing from catalog or mismatched screen profile");
           return false;
         }
@@ -440,6 +550,10 @@ final class MirrorView extends View {
   protected void onDraw(Canvas c) {
     super.onDraw(c);
     c.drawColor(Color.BLACK);
+    if (menuMode) {
+      drawMenu(c);
+      return;
+    }
     Paint p = viewPaint;
     p.reset();
     p.setDither(false);

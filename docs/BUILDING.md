@@ -5,7 +5,7 @@ Open the directory containing `settings.gradle` in Android Studio. Select JDK 17
 | Release setting | Value |
 | --- | --- |
 | Application ID | `com.tabgrinder.brucetrigger` |
-| Version | `1.0.4` (104) |
+| Version | `1.0.4` (104), debug `1.0.4-fix1` |
 | Android | Minimum API 26, target and compile API 35 |
 | Debug application ID | `com.tabgrinder.brucetrigger.debug` |
 
@@ -33,7 +33,7 @@ adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w com.tabgrinder.brucetrigger.debug.test/com.tabgrinder.brucetrigger.ContentInstrumentation
 ```
 
-The instrumentation uses the installed debug app's assets. Success reports 41 catalog entries, 352 image decodes and ten clipped paths.
+The instrumentation uses the installed debug app's assets. The instrumentation checks native records, all 352 menu-to-art mappings, ten clipped paths and the pixel output of the Android view when navigating and disconnecting.
 
 ## Sign and verify an APK
 

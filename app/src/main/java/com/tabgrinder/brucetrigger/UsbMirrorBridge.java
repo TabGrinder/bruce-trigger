@@ -22,8 +22,9 @@ final class UsbMirrorBridge {
   long drainUntil;
 
   static boolean supportsNative(String version, String board) {
-    return FirmwareCompatibility.supportsIdentity(version, board)
-        || FirmwareCompatibility.cardputerMirrorCandidate(version, board);
+    return !FirmwareCompatibility.menuRequired(version, board)
+        && (FirmwareCompatibility.supportsIdentity(version, board)
+            || FirmwareCompatibility.cardputerMirrorCandidate(version, board));
   }
 
   /** Minimal, fixed RAM-only capability handshake. No display or storage commands. */

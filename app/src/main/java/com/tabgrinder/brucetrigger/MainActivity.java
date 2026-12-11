@@ -58,7 +58,14 @@ public final class MainActivity extends Activity implements TransportListener {
       FLOW_WAIT_SCRIPT_EXIT = 8,
       FLOW_CHECK_STOP = 9,
       FLOW_WAIT_STOP_MENU = 10,
-      FLOW_STOP = 11;
+      FLOW_STOP = 11,
+      FLOW_THEME = 12,
+      FLOW_THEME_WAIT = 13;
+  private boolean menuDisplay;
+  private long seenMenu, nextMenuPoll, nextThemePoll, lastMenuReplyAt, seenTheme;
+  private String checkedManifest, displayedMenuSignature, lastMenuReport = "None";
+  private final Runnable menuRefresh = this::refreshMenu;
+
   private boolean expandedMirror, interpreterStartConfirmed;
   private long selectionQuerySeen;
   private int connectStep, connectToken;
@@ -112,6 +119,7 @@ public final class MainActivity extends Activity implements TransportListener {
   private final Runnable tick =
       new Runnable() {
         public void run() {
+          refreshMenu();
           updateScreenStatus();
           if (foreground) ui.postDelayed(this, 1000);
         }
@@ -215,6 +223,8 @@ public final class MainActivity extends Activity implements TransportListener {
     foreground = false;
     root.setKeepScreenOn(false);
     ui.removeCallbacks(tick);
+    ui.removeCallbacks(menuRefresh);
+    menuDisplay = false;
     ui.removeCallbacks(refreshOutput);
     refreshPending = false;
     cancelConnect();
@@ -583,8 +593,10 @@ public final class MainActivity extends Activity implements TransportListener {
     connectRow();
     note(detail);
     gap();
-    page.addView(text(store.usbName() == null ? "USB connection" : store.usbName(), 22, INK));
-    note("USB mirror · T-Embed CC1101 / Plus and Cardputer-ADV. Use the default Bruce theme.");
+    page.addView(text(linkReady() ? usb.verifiedName() : "USB connection", 22, INK));
+    note(
+        "USB mirror · T-Embed CC1101 / Plus and Cardputer-ADV. Bundled themes support the firmware"
+            + " menu view.");
     note(
         "Use a USB data cable. Choose Serial USB in Bruce Dev Mode if needed; stop other scripts"
             + " before connecting.");
@@ -849,6 +861,7 @@ public final class MainActivity extends Activity implements TransportListener {
     if (usb.session.mirror.active && !usb.session.externalInterpreter) rows.add("Stop mirror");
     if (usb.session.externalInterpreter) rows.add("Stop running script");
     if (navigationOnly
+        && !menuDisplay
         && usb.isReady()
         && UsbMirrorBridge.supportsNative(usb.version(), usb.verifiedName()))
       rows.add("Start mirror");
@@ -873,11 +886,18 @@ public final class MainActivity extends Activity implements TransportListener {
                   beginConnectFlow(FLOW_VERIFY);
                   break;
                 case "Companion content":
-                  Runnable openContent = () -> startActivity(new Intent(this, CompanionActivity.class));
+                  Runnable openContent =
+                      () -> startActivity(new Intent(this, CompanionActivity.class));
                   if (usb.isOpen()) {
-                    new GuardedDialogBuilder(this).setTitle("Leave the USB remote?")
-                        .setMessage("Opening the card tools releases the foreground USB connection. Stop the mirror on the main menu first for a confirmed capture stop.")
-                        .setNegativeButton("Cancel", null).setPositiveButton("Open content", (dialog, which) -> openContent.run()).show();
+                    new GuardedDialogBuilder(this)
+                        .setTitle("Leave the USB remote?")
+                        .setMessage(
+                            "Opening the card tools releases the foreground USB connection. Stop"
+                                + " the mirror on the main menu first for a confirmed capture"
+                                + " stop.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Open content", (dialog, which) -> openContent.run())
+                        .show();
                   } else openContent.run();
                   break;
                 case "Diagnostics":
@@ -935,10 +955,11 @@ public final class MainActivity extends Activity implements TransportListener {
                 case 1:
                   explain(
                       topics[index],
-                      "The mirror displays stock drawing and matches published theme artwork by file path and panel size."
-                          + " Install board-specific content under Settings → Companion content."
-                          + " Play games and type in Pocket Buffer on the board. Crisp mode enlarges source pixels at"
-                          + " whole-number scales.");
+                      "The menu view reads the selected item from Bruce and shows matching theme"
+                          + " artwork. Native drawing is available on supported builds using the"
+                          + " default theme. Install board-specific content under Settings →"
+                          + " Companion content. Play games and type in Pocket Buffer on the board."
+                          + " Crisp mode enlarges source pixels at whole-number scales.");
                   break;
                 case 2:
                   explain(
@@ -1073,7 +1094,7 @@ public final class MainActivity extends Activity implements TransportListener {
   private boolean turnEncoder(int direction) {
     if (!resumed || !foreground || connectStep != FLOW_IDLE || !linkIdle()) return false;
     boolean accepted = usb.command(direction > 0 ? "nav next" : "nav prev");
-    if (accepted) lastNavigationRequestAt = SystemClock.elapsedRealtime();
+    if (accepted) navigationSent();
     return accepted;
   }
 
@@ -1152,7 +1173,7 @@ public final class MainActivity extends Activity implements TransportListener {
         inputText.setText(R.string.command_not_sent);
         inputText.setVisibility(View.VISIBLE);
       }
-    } else if (c.startsWith("nav ")) lastNavigationRequestAt = SystemClock.elapsedRealtime();
+    } else if (c.startsWith("nav ")) navigationSent();
   }
 
   private boolean requireSession(int session) {
@@ -1234,8 +1255,11 @@ public final class MainActivity extends Activity implements TransportListener {
   }
 
   private void openAndMirror(UsbDevice device) {
-    navigationOnly = false;
     if (!resumed || !foreground || connectStep != FLOW_IDLE || usb.needsCaptureCleanup()) return;
+    menuDisplay = navigationOnly = false;
+    lastMenuReport = "None";
+    seenMenu = nextMenuPoll = nextThemePoll = lastMenuReplyAt = seenTheme = 0;
+    checkedManifest = displayedMenuSignature = null;
     mirror.reset();
     mirrorStream.reset();
     decoder.reset();
@@ -1296,13 +1320,54 @@ public final class MainActivity extends Activity implements TransportListener {
           && usb.session.idle(SystemClock.elapsedRealtime())) {
         if (usb.command("info")) connectStep = FLOW_VERIFY;
       } else if (connectStep == FLOW_VERIFY && usb.commandIdle()) {
-        if (usb.session.externalInterpreter && !usb.interpreterRecoveryRequired()) {
+        if (usb.session.externalInterpreter) {
           cancelConnect();
           navigationOnly = true;
           explain(
               "JavaScript is running",
               "Exit the script on Bruce or choose Settings → Stop running script. Return to the"
                   + " main menu to start the mirror.");
+          updateScreenStatus();
+          return;
+        }
+        if (!FirmwareCompatibility.supportsNavigationIdentity(usb.version(), usb.verifiedName())) {
+          cancelConnect();
+          usb.disconnect("Unknown Bruce identity");
+          explain(
+              "Device not supported",
+              "Bruce identity did not match a supported device profile. No controls or scripts were"
+                  + " started.");
+          updateScreenStatus();
+          return;
+        }
+        if (!UsbMirrorBridge.supportsNative(usb.version(), usb.verifiedName())
+            && !FirmwareCompatibility.menuRequired(usb.version(), usb.verifiedName())) {
+          navigationOnly = true;
+          cancelConnect();
+          explain(
+              "Navigation-only device",
+              "Bruce "
+                  + usb.version()
+                  + " on "
+                  + usb.verifiedName()
+                  + " was identified. Use the physical screen for PREV/NEXT/EXIT; SELECT requires"
+                  + " confirming device-screen control first. Use the physical display with this"
+                  + " board.");
+          updateScreenStatus();
+          return;
+        }
+        connectStep = FLOW_THEME;
+      } else if (connectStep == FLOW_THEME && usb.menuQueryReady()) {
+        seenTheme = usb.session.themeReplies;
+        if (usb.queryTheme(false)) connectStep = FLOW_THEME_WAIT;
+      } else if (connectStep == FLOW_THEME_WAIT && usb.session.themeReplies != seenTheme) {
+        if (FirmwareCompatibility.useMenuDisplay(
+            usb.version(), usb.verifiedName(), usb.session.themePath)) {
+          navigationOnly = menuDisplay = true;
+          cancelConnect();
+          nextThemePoll = SystemClock.elapsedRealtime() + 8000;
+          mirror.showMenu(null, null, null, "Reading firmware menu…");
+          refreshMenu();
           updateScreenStatus();
           return;
         }
@@ -1326,31 +1391,6 @@ public final class MainActivity extends Activity implements TransportListener {
                     connectUsb();
                   })
               .show();
-          updateScreenStatus();
-          return;
-        }
-        if (!FirmwareCompatibility.supportsNavigationIdentity(usb.version(), usb.verifiedName())) {
-          cancelConnect();
-          usb.disconnect("Unknown Bruce identity");
-          explain(
-              "Device not supported",
-              "Bruce identity did not match a supported device profile. No controls or scripts were"
-                  + " started.");
-          updateScreenStatus();
-          return;
-        }
-        if (!UsbMirrorBridge.supportsNative(usb.version(), usb.verifiedName())) {
-          navigationOnly = true;
-          cancelConnect();
-          explain(
-              "Navigation-only device",
-              "Bruce "
-                  + usb.version()
-                  + " on "
-                  + usb.verifiedName()
-                  + " was identified. Use the physical screen for PREV/NEXT/EXIT; SELECT requires"
-                  + " confirming device-screen control first. Use the physical display with this"
-                  + " board.");
           updateScreenStatus();
           return;
         }
@@ -1479,6 +1519,60 @@ public final class MainActivity extends Activity implements TransportListener {
     ui.postDelayed(connectTick, 20);
   }
 
+  private void navigationSent() {
+    lastNavigationRequestAt = SystemClock.elapsedRealtime();
+    if (menuDisplay) {
+      nextMenuPoll = lastNavigationRequestAt + 260;
+      ui.removeCallbacks(menuRefresh);
+      ui.postDelayed(menuRefresh, 280);
+    }
+  }
+
+  private void refreshMenu() {
+    if (!menuDisplay || !foreground || !resumed || !linkReady() || connectStep != FLOW_IDLE) return;
+    long now = SystemClock.elapsedRealtime();
+    UsbSerialSession session = usb.session;
+    if (session.externalInterpreter) {
+      showMenuMessage("Script running · see device");
+      lastMenuReplyAt = 0;
+      return;
+    }
+    if (session.menuReplies != seenMenu) {
+      seenMenu = session.menuReplies;
+      lastMenuReplyAt = now;
+      RemoteMenu menu = RemoteMenu.parse(session.menuJson);
+      if (menu == null) showMenuMessage("Menu unavailable · see device");
+      else {
+        String signature = session.menuJson + "|" + session.themePath + "|" + session.themeDigest;
+        if (!signature.equals(displayedMenuSignature)) {
+          mirror.showMenu(menu, session.themePath, session.themeDigest, "");
+          displayedMenuSignature = signature;
+          lastMenuReport =
+              menu.title + " / " + menu.labels[menu.active] + " / " + mirror.menuArtworkStatus();
+        }
+      }
+    } else if (lastMenuReplyAt > 0 && now - lastMenuReplyAt > 3500) {
+      showMenuMessage("Waiting for firmware menu…");
+    }
+    if (!usb.menuQueryReady() || !usb.commandIdle() || now < nextMenuPoll) return;
+    if (now >= nextThemePoll) {
+      nextThemePoll = now + 8000;
+      if (usb.queryTheme(false)) return;
+    }
+    if (!java.util.Objects.equals(checkedManifest, session.themePath)) {
+      checkedManifest = session.themePath;
+      if (UsbSerialSession.validManifest(checkedManifest) && usb.queryTheme(true)) return;
+    }
+    if (usb.queryMenu()) nextMenuPoll = now + 650;
+  }
+
+  private void showMenuMessage(String message) {
+    if (message.equals(displayedMenuSignature)) return;
+    mirror.showMenu(null, null, null, message);
+    displayedMenuSignature = message;
+    lastMenuReport = message;
+  }
+
   private boolean screenUsable() {
     return connectStep == FLOW_IDLE
         && mirrorRequested
@@ -1507,6 +1601,10 @@ public final class MainActivity extends Activity implements TransportListener {
     if (usb.captureDraining()) return "Finishing stop…";
     if (!usb.isReady() || usb.session.mirror.busy()) return usb.inputState();
     if (!usb.commandIdle()) return "Waiting for Bruce…";
+    if (menuDisplay)
+      return usb.session.externalInterpreter
+          ? "Script running · use the device screen"
+          : "Firmware menu view · SELECT uses the device screen";
     if (navigationOnly) return "Navigation only · use the device screen";
     if (deviceScreenControl) return "Ready · use the device screen";
     if (usb.session.externalInterpreter) return "Script running · screen incomplete";
@@ -1551,11 +1649,11 @@ public final class MainActivity extends Activity implements TransportListener {
       if (usbStatusText.getCurrentTextColor() != color) usbStatusText.setTextColor(color);
     }
     if (deviceSubtitle != null) {
-      String name = linkReady() ? usb.verifiedName() : store.usbName();
+      String name = linkReady() ? usb.verifiedName() : null;
       setLabel(
           deviceSubtitle,
           name == null || name.isEmpty()
-              ? "USB device"
+              ? (usb.isOpen() ? "Identifying USB device…" : "USB disconnected")
               : name.replace("Lilygo ", "").replace("LILYGO ", ""));
     }
     if (encoderControl != null) encoderControl.setAvailable(controlsAvailable);
@@ -1578,6 +1676,7 @@ public final class MainActivity extends Activity implements TransportListener {
   private String presentationStatus() {
     if (usb.session.externalInterpreter)
       return "An external script is running. Use the device display.";
+    if (menuDisplay) return "Firmware menu view. Tools and games use the device screen.";
     if (navigationOnly) return "Navigation only. Use the device display.";
     if (usb.session.mirror.busy()) return usb.session.mirror.state();
     if (!mirrorRequested || !usb.session.mirror.active) return "Mirror stopped";
@@ -1609,7 +1708,8 @@ public final class MainActivity extends Activity implements TransportListener {
       decoder.reset();
       mirror.clearScreen();
       mirrorRequested = false;
-      navigationOnly = false;
+      menuDisplay = navigationOnly = false;
+      ui.removeCallbacks(menuRefresh);
       mirrorStream.clearScreen();
       deviceScreenControl = false;
       if (controlDialog != null) controlDialog.dismiss();
@@ -1646,6 +1746,11 @@ public final class MainActivity extends Activity implements TransportListener {
     }
     lastNotification = now;
     decoder.accept(bytes);
+    if (menuDisplay) {
+      // Process complete metadata replies on the UI thread after USB dispatch finishes.
+      ui.removeCallbacks(menuRefresh);
+      ui.post(menuRefresh);
+    }
     scheduleOutput();
     // Respond to actual USB completion; periodic ticks only cover quiet links.
     if (connectStep != FLOW_IDLE) {
@@ -1716,6 +1821,14 @@ public final class MainActivity extends Activity implements TransportListener {
             + (malformed + mirror.totalRejected())
             + "\nImage records received: "
             + mirror.imagePackets()
+            + "\nLast unresolved image record: "
+            + mirror.lastImageDetail()
+            + "\nLast firmware menu view: "
+            + lastMenuReport
+            + "\nTheme manifest: "
+            + (usb.session.themePath == null ? "Unreported" : usb.session.themePath)
+            + "\nTheme catalog fingerprint: "
+            + (usb.session.themeDigest == null ? "Unreported" : usb.session.themeDigest)
             + "\nLast render rejection: "
             + mirror.lastRejection()
             + "\n"

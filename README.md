@@ -19,9 +19,12 @@ Control Bruce menus from an Android phone over USB, prepare a microSD for a spec
 
 ## Use the USB remote
 
-Connect an Android 8.0+ USB-host phone to Bruce using a data cable. Tap **CONNECT**, grant access to the selected USB device and return Bruce to its main menu. Choose **Navigation only** or **Start mirror**. Use PREV, NEXT, SELECT and EXIT or turn the dial. Auto, Crisp, Smooth and the expanded view are in **Settings → Mirror display**.
+Connect an Android 8.0+ USB-host phone with a data cable. Tap **CONNECT** and grant USB access. The header shows the board name reported by the current connection. The app reads the active theme before choosing a display mode.
 
-The mirror reconstructs native drawing commands. It can match a published theme's menu image by panel size and path. Modified artwork that retains a catalog path can differ from what the phone shows. The physical display and controls remain authoritative during games and text entry. Opening the card tools leaves the foreground remote. Stop capture from the main menu first if you want Bruce to acknowledge the stop.
+- **Firmware menu view** follows the highlighted option reported by Bruce. Packaged themes show their matching artwork. Other themes and submenus show labels. On the T-Embed build `1603cf3`, the app uses this view even with the default theme. On the Cardputer, selecting a custom theme starts this view without opening the interpreter.
+- **Native mirror** is available on supported builds with a confirmed default theme. Keep Bruce on its main menu and choose **Start mirror** to capture native drawing. **Navigation only** keeps the physical display in charge.
+
+Use PREV, NEXT, SELECT and EXIT or turn the dial. In menu view, confirm SELECT against the physical screen. The board displays games, running tools and unsaved editor contents. Auto, Crisp, Smooth and expanded view are in **Settings → Mirror display**.
 
 | For | Read |
 | --- | --- |

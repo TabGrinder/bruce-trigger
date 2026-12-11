@@ -1,12 +1,23 @@
 # Candidate verification
 
+## First hardware report and retest
+
+| Board and firmware | Observed on the original 1.0.4 debug APK | Expected on debug fix1 |
+| --- | --- | --- |
+| Cardputer-ADV reporting `M5Stack Cardputer`, 1.17 | Navigation replies continued. Android counted 31 image records and 26 rejected screen packets. The last rejection was an unresolved image or profile. The report did not include the failing path. | With a bundled theme, connect and move from WiFi to BLE and back. Compare the scenes and selected labels with the board. Open a submenu, return, unplug and verify the header changes to USB disconnected. |
+| LILYGO reporting `Lilygo T-Embed CC1101`, 1603cf3 | Firmware boot output arrived during capture start, before the first geometry record. The report contained no decoded panic backtrace. | Connect with the same firmware. Verify the board stays up, the header follows it and NEXT changes the selected option. The report should show firmware menu results and zero native capture packets. |
+
+Both fix1 rows require a physical retest. In Bruce 1.17 the asynchronous image sender resolves a queued slot against a single shared path buffer that a screen clear can erase. Both inspected firmware revisions also start the queue and worker without checking every allocation. The supplied reports do not establish which firmware instruction caused either symptom.
+
+[Firmware 1.17 logger](https://github.com/BruceDevices/firmware/blob/2b6ba4d490bfcf94ce2574c6154537dbd5838c3d/src/core/tftLogger/tftLogger.cpp) · [T-Embed build logger](https://github.com/BruceDevices/firmware/blob/1603cf3c6d3472dfe4bf5af7f0dd2abdf82bcac7/src/core/tftLogger/tftLogger.cpp)
+
 ## Reproducible software checks
 
 | Check | Evidence and boundary |
 | --- | --- |
 | Reference APK | apksigner verified v2/v3. Rebuilt 1.0.3 from its separate source bundle and compared all 26 unsigned APK entries to the submission, including classes.dex and AndroidManifest.xml. All matched. |
 | Candidate builds | API 35, min 26. Debug and unsigned release assemble. Both Android Lint reports show no issues. |
-| USB, displays, content and filesystem failures | 23 host test programs. The new cases exercise max/min notes, mixed EOL, disallowed names, changed originals, backup collision, rename failure, staging corruption, reinstall and image record validation. The 22 existing host programs retain the Light USB/parser and renderer checks. |
+| USB, displays, content and filesystem failures | 24 host test programs, including a replay of both field-reported identities and rejection of native capture on the affected T-Embed build. The new cases exercise max/min notes, mixed EOL, disallowed names, changed originals, backup collision, rename failure, staging corruption, reinstall and image record validation. The 22 existing host programs retain the Light USB/parser and renderer checks. |
 | Upstream content | All 18 arcade SHA-256 checks, both Pocket Buffer storage tests and the upstream validator for all 22 themed folders passed. |
 | APK against upstream | 41 catalog entries, 404 install files and three original MIT notices compared byte for byte. Includes 19 .bjs, 22 manifests, 352 menu images and 11 Plus previews. The independent verifier also checks for extra APK companion entries. |
 | Android 8.0 runtime | Installed the debug and instrumentation APKs in an API 26 x86_64 emulator. Android decoded all 352 menu assets at the expected size, rejected the opposite board profile and loaded 41 entries. A regression covers the ten canonical paths clipped to 52 bytes on non-PSRAM builds and rejects a changed parent. Physical board behavior is tracked separately below. |

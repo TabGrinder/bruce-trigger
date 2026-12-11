@@ -2,6 +2,7 @@
 
 ## 1.0.4 · Companion Edition candidate
 
+- Debug fix1 reads active menus and theme manifests without starting native capture on the T-Embed build that reset in field testing. The header clears the device name on disconnect.
 - Added the board-specific content catalog, verified card installation and Pocket Buffer document editing.
 - Added lookup of the published 16 menu images per theme in the native display stream and retained the existing USB controls and capture lifecycle.
 - Pinned the three upstream source trees and added package verification, failure-path tests and Android bitmap decoding checks.

@@ -761,15 +761,24 @@ final class UsbController {
   }
 
   boolean queryMenu() {
+    return queryMetadata(false, false);
+  }
+
+  boolean queryTheme(boolean digest) {
+    return queryMetadata(true, digest);
+  }
+
+  private boolean queryMetadata(boolean theme, boolean digest) {
     if (closing || current == null || !valid(current)) return false;
-    byte[] bytes = session.beginMenuQuery(SystemClock.elapsedRealtime());
+    long now = SystemClock.elapsedRealtime();
+    byte[] bytes = theme ? session.beginThemeQuery(digest, now) : session.beginMenuQuery(now);
     if (bytes == null) return false;
     if (!current.outbound.compareAndSet(null, bytes)) {
       session.block("USB worker busy during menu query. No replay.");
       reportState();
       return false;
     }
-    event("Requested optionsJSON");
+    event("Requested " + session.lastCommand);
     reportState();
     return true;
   }
@@ -961,13 +970,13 @@ final class UsbController {
         reason
             + (captureInterpreterPending && !reason.contains("interpreter completion unconfirmed")
                 ? " · Capture interpreter completion unconfirmed; restart Bruce before"
-                      + " reconnecting."
+                    + " reconnecting."
                 : "")
             + (captureMayContinue
                     && !captureInterpreterPending
                     && !reason.contains("native capture left running")
                 ? " · Native capture may remain active; prepare the mirror from the main menu after"
-                      + " reconnecting."
+                    + " reconnecting."
                 : "");
     closing = false;
     closeReason = null;

@@ -10,8 +10,12 @@ final class CompanionCatalog {
   static final class Entry {
     final String board, kind, title, group, item, prefix, controls;
     final List<String> files;
+    final String manifestMd5;
+    final JSONObject menuImages;
 
     Entry(JSONObject o) throws JSONException {
+      manifestMd5 = o.optString("manifestMd5");
+      menuImages = o.optJSONObject("menuImages");
       controls = o.getString("controls");
       board = o.getString("board");
       kind = o.getString("kind");
@@ -76,6 +80,22 @@ final class CompanionCatalog {
     } catch (JSONException e) {
       throw new IOException("Cannot read the bundled catalog.", e);
     }
+  }
+
+  Entry theme(String board, String path, String digest) {
+    if (path == null || path.isEmpty()) return null;
+    String[] parts = path.split("/");
+    if (parts.length < 2) return null;
+    String folder = parts[parts.length - 2];
+    for (Entry entry : entries) {
+      if (!entry.theme() || !entry.board.equals(board)) continue;
+      if (digest != null) {
+        if (digest.equals(entry.manifestMd5)) return entry;
+      } else if ("theme.json".equalsIgnoreCase(parts[parts.length - 1])
+          && (entry.item.equalsIgnoreCase(folder) || entry.title.equalsIgnoreCase(folder)))
+        return entry;
+    }
+    return null;
   }
 
   String image(String key, byte[] frame) {

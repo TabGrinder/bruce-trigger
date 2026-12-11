@@ -4,7 +4,9 @@
 
 Keep Bruce on its main menu with a supported theme selected. Close a running script and disconnect other serial terminals. Use a data-capable cable and an OTG adapter if the phone needs one. A charge indicator alone does not confirm a USB data link.
 
-Tap **CONNECT** and grant the Android USB request. If several compatible USB devices appear, choose the board you want. **Start mirror** checks the firmware capture API. **Navigation only** leaves the physical screen in charge. To start capture later, return Bruce to the main menu and select **Settings → Start mirror**.
+Tap **CONNECT** and grant the Android USB request. If several compatible USB devices appear, choose the board you want. The app checks the active theme. A custom or unreported theme opens **Firmware menu view**. This view also opens for T-Embed build `1603cf3`. It reads the current selection over USB. A matching packaged theme supplies the art. If the theme is unknown, you still see the menu labels. SELECT in this mode uses the physical screen.
+
+On a native-capable build with a confirmed default theme, **Start mirror** checks the firmware capture API. **Navigation only** leaves the physical screen in charge. To start capture later, return Bruce to the main menu and select **Settings → Start mirror**.
 
 ## Controls
 

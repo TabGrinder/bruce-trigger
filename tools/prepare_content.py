@@ -124,6 +124,9 @@ def pack(repos, out):
                 files.append("preview.png")
             add(board, "Themes", folder.name.split("_", 1)[1].replace("_", " ").title(), group,
                 folder.name, folder, [*files, "theme.json"])
+            # Firmware's md5 command fingerprints the bytes of this small text manifest.
+            entries[-1]["manifestMd5"] = hashlib.md5(manifest.read_bytes(), usedforsecurity=False).hexdigest()
+            entries[-1]["menuImages"] = {key: m[key] for key in KEYS}
     (root / "catalog.json").write_text(json.dumps(entries, separators=(",", ":")) + "\n", encoding="utf-8")
 
 

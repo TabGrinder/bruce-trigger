@@ -70,6 +70,17 @@ final class FirmwareCompatibility {
     return b.equals("lilygotembedcc1101") || b.equals("lilygotembedcc1101plus");
   }
 
+  // Field report: this T-Embed build rebooted in display start before producing geometry.
+  static boolean menuRequired(String version, String board) {
+    if (!supportsIdentity(version, board)) return false;
+    String revision = "1603cf3c6d3472dfe4bf5af7f0dd2abdf82bcac7";
+    return version.length() >= 7 && revision.startsWith(version.toLowerCase(Locale.ROOT));
+  }
+
+  static boolean useMenuDisplay(String version, String board, String themePath) {
+    return menuRequired(version, board) || themePath == null || !themePath.isEmpty();
+  }
+
   /** Cardputer native drawing requires runtime capability checks. */
   static boolean cardputerMirrorCandidate(String version, String board) {
     if (!validVersion(version)) return false;

@@ -18,7 +18,10 @@ final class UsbSerialSession {
   private boolean externalStop, externalExitSeen, externalPromptSeen, externalDeinitSeen;
   private boolean observedExternalExit, observedExternalDeinit;
   String interpreterStopOutcome = "Not requested";
-  String menuJson;
+  String menuJson, themePath, themeDigest;
+  long themeReplies, digestReplies;
+  private String digestCandidate, themeCandidate;
+  static final String THEME_QUERY = "settings themeFile";
   long menuReplies;
   String version = "Unknown", board = "Unknown", pending, lastCommand = "None";
   String status = "USB disconnected", failure = "None";
@@ -104,7 +107,8 @@ final class UsbSerialSession {
   }
 
   void close() {
-    menuJson = null;
+    menuJson = themePath = themeDigest = digestCandidate = themeCandidate = null;
+    themeReplies = digestReplies = 0;
     stage = Stage.CLOSED;
     verified = false;
     externalInterpreter = false;
@@ -151,14 +155,39 @@ final class UsbSerialSession {
 
   byte[] beginMenuQuery(long now) {
     if (!canQueryMenu(now)) return null;
-    decoder.discardText();
     menuJson = null;
     menuReplyAt = -1;
-    pending = lastCommand = "optionsJSON";
+    return readOnly("optionsJSON", now);
+  }
+
+  byte[] beginThemeQuery(boolean digest, long now) {
+    if (!canQueryMenu(now) || mirror.active) return null;
+    if (digest) {
+      if (!validManifest(themePath)) return null;
+      digestCandidate = null;
+      return readOnly("md5 \"" + themePath + "\"", now);
+    }
+    themeCandidate = null;
+    return readOnly(THEME_QUERY, now);
+  }
+
+  static boolean validManifest(String path) {
+    if (path == null
+        || path.length() > 180
+        || !path.toLowerCase(java.util.Locale.ROOT).endsWith("/theme.json")
+        || !path.matches("/[A-Za-z0-9_ ./+()-]+")) return false;
+    for (String segment : path.substring(1).split("/", -1))
+      if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) return false;
+    return true;
+  }
+
+  private byte[] readOnly(String command, long now) {
+    decoder.discardText();
+    pending = lastCommand = command;
     stage = Stage.WRITING;
     deadline = now + 6500;
-    status = "Reading Bruce menu state";
-    return "optionsJSON\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    status = "Reading Bruce display metadata";
+    return (command + "\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
   }
 
   void written(int actual, int expected, long now) {
@@ -404,6 +433,16 @@ final class UsbSerialSession {
           return;
         }
       }
+      if (THEME_QUERY.equals(pending)) {
+        if (!java.util.Objects.equals(themeCandidate, themePath)) themeDigest = null;
+        themePath = themeCandidate;
+        themeReplies++;
+        completedReadOnly = true;
+      } else if (pending != null && pending.startsWith("md5 ")) {
+        themeDigest = digestCandidate;
+        digestReplies++;
+        completedReadOnly = true;
+      }
       if ("optionsJSON".equals(pending)) {
         menuReplies++;
         menuReplyAt = receivedAt;
@@ -415,6 +454,17 @@ final class UsbSerialSession {
       completed = true;
       return;
     }
+    if (stage == Stage.WAITING
+        && THEME_QUERY.equals(pending)
+        && line.startsWith("themeFile =")
+        && line.length() <= 240) {
+      themeCandidate = line.substring(11).trim();
+    }
+    if (stage == Stage.WAITING
+        && pending != null
+        && pending.startsWith("md5 ")
+        && line.matches("[a-fA-F0-9]{32}"))
+      digestCandidate = line.toLowerCase(java.util.Locale.ROOT);
     if (stage == Stage.WAITING
         && "optionsJSON".equals(pending)
         && line.startsWith("{")
