@@ -25,7 +25,7 @@ final class CatalogArtwork {
     String key = ThemeRecord.key(frame, w, h);
     if (key == null) return null;
     try {
-      String file = CompanionCatalog.load(assets).image(key);
+      String file = CompanionCatalog.load(assets).image(key, frame);
       if (file == null) return null;
       Bitmap prior = cache.get(file);
       if (prior != null) return prior;

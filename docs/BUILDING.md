@@ -33,7 +33,7 @@ adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w com.tabgrinder.brucetrigger.debug.test/com.tabgrinder.brucetrigger.ContentInstrumentation
 ```
 
-The instrumentation uses the installed debug app's assets. Success reports 41 catalog entries, 352 image decodes and result code -1.
+The instrumentation uses the installed debug app's assets. Success reports 41 catalog entries, 352 image decodes and ten clipped paths.
 
 ## Sign and verify an APK
 

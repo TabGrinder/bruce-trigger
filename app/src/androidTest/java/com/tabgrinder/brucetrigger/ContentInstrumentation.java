@@ -22,7 +22,7 @@ public final class ContentInstrumentation extends Instrumentation {
       Context context = getTargetContext();
       CompanionCatalog catalog = CompanionCatalog.load(context.getAssets());
       CatalogArtwork artwork = new CatalogArtwork(context.getAssets());
-      int pictures = 0;
+      int pictures = 0, shortRecords = 0;
       for (CompanionCatalog.Entry e : catalog.entries) {
         if (!e.theme()) continue;
         boolean adv = e.board.equals("adv");
@@ -41,12 +41,24 @@ public final class ContentInstrumentation extends Instrumentation {
             throw new AssertionError(e.path() + "/" + leaf);
           if (artwork.resolve(record, adv ? 320 : 240, adv ? 170 : 135) != null)
             throw new AssertionError("Wrong profile resolved");
+          if (record.length > 64) {
+            byte[] clipped = java.util.Arrays.copyOf(record, 64);
+            clipped[1] = 64;
+            if (artwork.resolve(clipped, width, height) != bitmap)
+              throw new AssertionError("Truncated canonical path");
+            clipped[13] = 'X';
+            if (artwork.resolve(clipped, width, height) != null)
+              throw new AssertionError("Unknown truncated parent");
+            shortRecords++;
+          }
           pictures++;
         }
       }
-      if (pictures != 352 || catalog.entries.size() != 41)
+      if (pictures != 352 || shortRecords != 10 || catalog.entries.size() != 41)
         throw new AssertionError("Incomplete catalog");
-      result.putString("stream", "41 catalog entries and 352 Android menu image decodes passed.\n");
+      result.putString(
+          "stream",
+          "41 catalog entries, 352 Android menu images and 10 clipped canonical paths passed.\n");
       finish(Activity.RESULT_OK, result);
     } catch (Throwable failure) {
       result.putString("stream", android.util.Log.getStackTraceString(failure));

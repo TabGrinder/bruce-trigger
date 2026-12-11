@@ -40,6 +40,8 @@ final class CompanionCatalog {
 
   final List<Entry> entries = new ArrayList<>();
   private final Map<String, String> images = new HashMap<>();
+  // Non-PSRAM Bruce 1.17 sends at most 52 path bytes after its 12-byte DRAWIMAGE header.
+  private final Map<String, String> shortPaths = new HashMap<>();
   private static CompanionCatalog instance;
 
   static synchronized CompanionCatalog load(AssetManager assets) throws IOException {
@@ -59,8 +61,16 @@ final class CompanionCatalog {
         entries.add(e);
         if (e.theme())
           for (String file : e.files) {
-            if (file.startsWith("menu/"))
-              images.put(e.board + "/" + e.item + "/" + file, e.prefix + "/" + file);
+            if (!file.startsWith("menu/")) continue;
+            String asset = e.prefix + "/" + file;
+            images.put(e.board + "/" + e.item + "/" + file, asset);
+            String installed = e.path() + "/" + file;
+            if (installed.length() > 52) {
+              String shortKey = e.board + installed.substring(0, 52);
+              // A null value marks ambiguous prefixes, including future catalog additions.
+              if (shortPaths.containsKey(shortKey)) shortPaths.put(shortKey, null);
+              else shortPaths.put(shortKey, asset);
+            }
           }
       }
     } catch (JSONException e) {
@@ -68,7 +78,10 @@ final class CompanionCatalog {
     }
   }
 
-  String image(String key) {
-    return images.get(key);
+  String image(String key, byte[] frame) {
+    String full = images.get(key);
+    if (full != null || frame.length != 64) return full;
+    String board = key.substring(0, key.indexOf('/'));
+    return shortPaths.get(board + new String(frame, 12, 52, StandardCharsets.US_ASCII));
   }
 }
