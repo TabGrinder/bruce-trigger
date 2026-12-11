@@ -9,7 +9,7 @@
 | USB, displays, content and filesystem failures | 23 host test programs. The new cases exercise max/min notes, mixed EOL, disallowed names, changed originals, backup collision, rename failure, staging corruption, reinstall and image record validation. The 22 existing host programs retain the Light USB/parser and renderer checks. |
 | Upstream content | All 18 arcade SHA-256 checks, both Pocket Buffer storage tests and the upstream validator for all 22 themed folders passed. |
 | APK against upstream | 41 catalog entries, 404 install files and three original MIT notices compared byte for byte. Includes 19 .bjs, 22 manifests, 352 menu images and 11 Plus previews. The independent verifier also checks for extra APK companion entries. |
-| Runtime and hardware | Use the Android instrumentation in BUILDING.md and the physical checks below. Emulated or host results do not establish physical board behavior. |
+| Android 8.0 runtime | Installed the debug and instrumentation APKs in an API 26 x86_64 emulator. Android decoded all 352 menu assets at the expected size, rejected the opposite board profile and loaded 41 entries. Physical board behavior is tracked separately below. |
 
 ## Acceptance checklist
 

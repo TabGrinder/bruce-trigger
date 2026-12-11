@@ -16,10 +16,12 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Install Android build tools
-        run: sdkmanager 'platforms;android-35' 'build-tools;34.0.0' 'platform-tools'
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;34.0.0'
       - name: Test USB and display logic
         run: python3 tools/test.py
       - name: Build and lint both variants
-        run: ./gradlew :app:assembleDebug :app:assembleRelease :app:lintDebug :app:lintRelease
+        run: ./gradlew :app:assembleDebug :app:assembleRelease :app:assembleDebugAndroidTest :app:lintDebug :app:lintRelease
       - name: Check packaged content against pinned upstream files
         run: python3 tools/verify_apk_content.py app/build/outputs/apk/release/app-release-unsigned.apk
